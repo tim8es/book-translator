@@ -4,6 +4,8 @@ import hashlib
 import json
 import subprocess
 import sys
+import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import test_source_revisions as fixtures
@@ -12,7 +14,9 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "scripts")
 )
 
-from workflow.upgrade_evidence import fingerprint, BRIDGE_PATH
+from workflow.upgrade_evidence import (
+    BRIDGE_PATH, EvidenceUpgradeError, UpgradeEvidenceRead, fingerprint,
+)
 
 OLD = "a" * 40
 NEW = "b" * 40
@@ -29,6 +33,28 @@ def write_json(path, data):
 
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+class UpgradeEvidenceReadTests(unittest.TestCase):
+    def test_one_verification_per_batch_and_no_reuse_for_other_state(self):
+        storage = object()
+        metadata = {"book_slug": "synthetic"}
+
+        with patch("workflow.upgrade_evidence._read_upgrade_bridge", return_value=(None, None)) as check:
+            batch = UpgradeEvidenceRead(storage, metadata)
+            self.assertEqual(batch.read(storage, metadata), (None, None))
+            self.assertEqual(batch.read(storage, metadata), (None, None))
+            check.assert_called_once_with(storage, metadata)
+            with self.assertRaises(EvidenceUpgradeError):
+                batch.read(storage, dict(metadata))
+
+        with patch("workflow.upgrade_evidence._read_upgrade_bridge",
+                   side_effect=EvidenceUpgradeError("synthetic archive mismatch")) as check:
+            batch = UpgradeEvidenceRead(storage, metadata)
+            for _ in range(2):
+                with self.assertRaisesRegex(EvidenceUpgradeError, "synthetic archive mismatch"):
+                    batch.read(storage, metadata)
+            check.assert_called_once_with(storage, metadata)
+
 
 class UpgradeThenSourceUpdateTests(
     fixtures.SourceRevisionWorkflowTests
