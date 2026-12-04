@@ -74,8 +74,11 @@ class BlockHTMLParser(HTMLParser):
     UNSUPPORTED_SEMANTICS = {"img", "table", "figure", "figcaption", "aside",
                              "sup", "sub", "math", "ruby", "audio", "video"}
 
-    def __init__(self, *, skip_navigation: bool = True, document_path: str | None = None) -> None:
+    def __init__(self, *, skip_navigation: bool = True, document_path: str | None = None,
+                 standalone_strike: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self._inline_markers = self.INLINE_MARKERS | ({"s": "~~"} if standalone_strike else {})
+        self._literal_markers = ("*", "`", "[", "]", chr(92)) + (("~",) if standalone_strike else ())
         self._skip_tags = self.SKIP_TAGS | ({"nav"} if skip_navigation else set())
         self._document_name = Path(document_path).name if document_path else None
         self._local_targets: set[str] = set()
@@ -117,8 +120,10 @@ class BlockHTMLParser(HTMLParser):
                 self._parts.append("[")
             self._inline_stack.append(("a", href))
             return
-        if tag in self.INLINE_MARKERS:
-            marker = self.INLINE_MARKERS[tag]
+        if tag in self._inline_markers:
+            if tag == "s" and any(name in {"s", "code"} for name, _ in self._inline_stack):
+                raise BookError("Unsupported nested or code strikethrough in standalone HTML")
+            marker = self._inline_markers[tag]
             self._parts.append(marker)
             self._inline_stack.append((tag, marker))
             return
@@ -145,7 +150,7 @@ class BlockHTMLParser(HTMLParser):
             if href:
                 self._parts.append(f"]({href})")
             return
-        if tag in self.INLINE_MARKERS:
+        if tag in self._inline_markers:
             if not self._inline_stack or self._inline_stack[-1][0] != tag:
                 raise BookError(f"Unbalanced inline HTML closing tag </{tag}>")
             self._parts.append(self._inline_stack.pop()[1])
@@ -157,7 +162,7 @@ class BlockHTMLParser(HTMLParser):
         if not self._skip_depth:
             # Literal Markdown markers in source prose are not formatting.
             # Escape them without changing the handling of generated markers.
-            self._parts.append("".join(chr(92) + c if c in ("*", "`", "[", "]", chr(92)) else c for c in data))
+            self._parts.append("".join(chr(92) + c if c in self._literal_markers else c for c in data))
 
     def close(self) -> None:
         super().close()
@@ -223,9 +228,11 @@ def detect_format(path: Path) -> str:
 
 
 def html_blocks(
-    text: str, *, skip_navigation: bool = True, document_path: str | None = None
+    text: str, *, skip_navigation: bool = True, document_path: str | None = None,
+    standalone_strike: bool = False,
 ) -> list[tuple[str, str]]:
-    parser = BlockHTMLParser(skip_navigation=skip_navigation, document_path=document_path)
+    parser = BlockHTMLParser(skip_navigation=skip_navigation, document_path=document_path,
+                             standalone_strike=standalone_strike)
     parser.feed(text)
     parser.close()
     # Only anchors needed by local links become explicit, non-prose markers.
@@ -249,9 +256,10 @@ def blocks_to_markdown(blocks: Iterable[tuple[str, str]]) -> str:
 
 def split_html_document(
     text: str, fallback_title: str, *, skip_navigation: bool = True,
-    document_path: str | None = None,
+    document_path: str | None = None, standalone_strike: bool = False,
 ) -> list[Chapter]:
-    blocks = html_blocks(text, skip_navigation=skip_navigation, document_path=document_path)
+    blocks = html_blocks(text, skip_navigation=skip_navigation, document_path=document_path,
+                         standalone_strike=standalone_strike)
     if not blocks:
         raise BookError(f"No readable text found in {fallback_title}.")
 
@@ -433,7 +441,7 @@ def extract_chapters(source: Path, source_format: str) -> tuple[list[Chapter], d
         # Unlike an EPUB spine item, the original document may span many output
         # units. Resolve its fragment links against the complete document.
         chapters = split_html_document(text, fallback, skip_navigation=False,
-                                       document_path=source.name)
+                                       document_path=source.name, standalone_strike=True)
         anchors: dict[str, int] = {}
         targets: set[str] = set()
         for chapter in chapters:
