@@ -93,6 +93,29 @@ class HtmlExtractionLinksTests(unittest.TestCase):
             self.build([{"number": 1, "title": "Sample", "slug": "unit",
                          "markdown": "[note](#missing)"}])
 
+    def test_standalone_strike_roundtrips_with_literal_tildes(self):
+        text = FIXTURE.replace("First <em>passage</em>.", 'First <s><em>old</em> wording</s> and ~~literal~~.')
+        c = self.extract(text)[1]
+        self.assertIn("~~*old* wording~~", c.content)
+        self.assertIn(r"\~\~literal\~\~", c.content)
+        xml = render_markdown_xhtml(c.title, c.content, language="en").decode()
+        self.assertIn("<s><em>old</em> wording</s>", xml)
+        self.assertIn("~~literal~~", xml)
+
+    def test_audit_rejects_lost_strike_even_with_same_words(self):
+        text = FIXTURE.replace("First <em>passage</em>.", "First <s>old wording</s>.")
+        c = self.extract(text)
+        c[1] = Chapter(c[1].title, c[1].content.replace("~~old wording~~", "old wording"))
+        with self.assertRaises(SourceCoverageError):
+            audit_standalone_html(text, "source.html", c)
+
+    def test_audit_rejects_moved_strike_even_with_same_words(self):
+        text = FIXTURE.replace("First <em>passage</em>.", "First <s>old</s> wording.")
+        c = self.extract(text)
+        c[1] = Chapter(c[1].title, c[1].content.replace("~~old~~ wording", "old ~~wording~~"))
+        with self.assertRaises(SourceCoverageError):
+            audit_standalone_html(text, "source.html", c)
+
     def test_direct_render_still_rejects_dangling_anchor(self):
         with self.assertRaises(EpubOutputError):
             render_markdown_xhtml("Sample", "[note](#missing)", language="en")

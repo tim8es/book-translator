@@ -9,6 +9,10 @@ from __future__ import annotations
 import re
 
 
+# Canonical single-line Markdown strike; escaped tildes remain prose.
+STRIKE_PATTERN = r"(?<![\\~])~~(?=\S)(?:\\[^\n]|[^\\~\n]|~(?!~))+?(?<!\s)(?<!\\)~~(?!~)"
+
+
 class TranslationMarkupError(ValueError):
     """Unrenderable markup in a translated chapter."""
 
