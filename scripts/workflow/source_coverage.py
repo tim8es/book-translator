@@ -19,6 +19,8 @@ from typing import Any
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
+from .markdown_integrity import STRIKE_PATTERN
+
 COVERAGE_PATH = "source-coverage.json"
 VALIDATOR = "epub-xhtml-text-v1"
 TEXT_MEDIA = {"application/xhtml+xml", "text/html"}
@@ -171,10 +173,13 @@ def _reference(raw: bytes, path: str, *, allow_toc: bool = False, allow_svg: boo
     return _tokens(reference), count
 
 
-def _prose_from_markdown(text: str) -> str:
+def _prose_from_markdown(text: str, *, standalone: bool = False) -> str:
     """Strip generated markup while retaining escaped original punctuation."""
+    if standalone:
+        text = re.sub(STRIKE_PATTERN, lambda m: "\uf8f1" + m.group()[2:-2] + "\uf8f2", text)
+    markers = ("*", chr(96), "[", "]", chr(92)) + (("~",) if standalone else ())
     protected = {chr(92) + char: chr(0xE000 + index)
-                 for index, char in enumerate(("*", chr(96), "[", "]", chr(92)))}
+                 for index, char in enumerate(markers)}
     for escaped, sentinel in protected.items():
         text = text.replace(escaped, sentinel)
     text = text.replace("*", "").replace(chr(96), "")
@@ -183,7 +188,7 @@ def _prose_from_markdown(text: str) -> str:
     return text
 
 
-def _from_markdown(chapters: Sequence[Any]) -> list[str]:
+def _from_markdown(chapters: Sequence[Any], *, standalone: bool = False) -> list[str]:
     parts: list[str] = []
     for chapter in chapters:
         text = re.sub(r"(?m)^[ \t]*#{1,6}[ \t]+", "", chapter.content)
@@ -191,7 +196,7 @@ def _from_markdown(chapters: Sequence[Any]) -> list[str]:
         text = re.sub(r"(?m)^[ \t]*-[ \t]+", "", text)
         text = LINK_RE.sub(lambda match: match.group(1), text)
         text = re.sub(r"(?m)^<!-- bt-anchor:[A-Za-z_][A-Za-z0-9_.:-]* -->\s*\n?", "", text)
-        parts.append(_prose_from_markdown(text))
+        parts.append(_prose_from_markdown(text, standalone=standalone))
     return _tokens(" ".join(parts))
 
 
@@ -212,7 +217,7 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
             self.body_count = 0
             self.parts = []
             self.links = []
-            self.allowed = ALLOWED_BODY | {"nav"}
+            self.allowed = ALLOWED_BODY | {"nav", "s"}
 
         def handle_starttag(self, tag, attrs):
             if tag == "body":
@@ -228,6 +233,8 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
             style = (attributes.get("style") or "").lower()
             if re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", style):
                 raise SourceCoverageError(f"{path}: hidden HTML content requires explicit handling")
+            if tag == "s":
+                self.parts.append("\uf8f1")
             if tag in BLOCKS or tag == "br":
                 self.parts.append(" ")
             if tag == "hr":
@@ -236,6 +243,8 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
                 self.links.append(_canonical_href(attributes["href"], path))
 
         def handle_endtag(self, tag):
+            if self.in_body and tag == "s":
+                self.parts.append("\uf8f2")
             if self.in_body and tag in BLOCKS:
                 self.parts.append(" ")
             if tag == "body":
@@ -251,7 +260,7 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
     if inventory.body_count != 1 or inventory.in_body:
         raise SourceCoverageError(f"{path}: expected exactly one complete HTML body")
     expected = _tokens("".join(inventory.parts))
-    actual = _from_markdown(chapters)
+    actual = _from_markdown(chapters, standalone=True)
     if expected != actual:
         raise SourceCoverageError(f"{path}: standalone HTML text coverage mismatch")
     actual_links = [match.group(2) for chapter in chapters
