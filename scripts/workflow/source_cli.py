@@ -14,7 +14,7 @@ from typing import Any
 
 from .claims import unit_id_for_chapter
 from .repository import RepositoryError, WorkflowStateRepository
-from .upgrade_evidence import EvidenceUpgradeError, adopted_acceptance
+from .upgrade_evidence import EvidenceUpgradeError, UpgradeEvidenceRead, adopted_acceptance
 from .schemas import SchemaError, SchemaKind
 from .source_integrity import SourceIntegrityError, build_source_manifest, sha256_path
 from .source_coverage import coverage_integrity_errors
@@ -223,6 +223,7 @@ def translation_acceptance_errors(
     chapters = progress.get("chapters")
     if not isinstance(chapters, list):
         return errors
+    proof = UpgradeEvidenceRead(repository.storage, metadata) if repository is not None else None
     for chapter in chapters:
         if not isinstance(chapter, Mapping) or chapter.get("status") not in {"translated", "reviewed"}:
             continue
@@ -241,7 +242,7 @@ def translation_acceptance_errors(
         if workflow_revision is not None and evidence.get("workflow_revision") != workflow_revision:
             try:
                 adopted = (
-                    adopted_acceptance(repository.storage, metadata, chapter)
+                    adopted_acceptance(repository.storage, metadata, chapter, proof=proof)
                     if repository is not None else None
                 )
             except EvidenceUpgradeError as exc:
