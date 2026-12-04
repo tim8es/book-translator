@@ -23,7 +23,7 @@ from .review_anchors import (
 from .schemas import SCHEMA_VERSION, SchemaError, SchemaKind, parse_document
 from .shared_state import SharedStateError, SharedStateStale, require_current_shared_state
 from .storage import StorageAlreadyExists, StorageError, StorageNotFound, StorageVersionConflict
-from .upgrade_evidence import EvidenceUpgradeError, adopted_pass
+from .upgrade_evidence import EvidenceUpgradeError, UpgradeEvidenceRead, adopted_pass
 
 
 LEDGER_PATH = "review-ledger.json"
@@ -278,6 +278,7 @@ class ReviewLedgerManager:
         *,
         chapter_record: Mapping[str, Any] | None = None,
         indexed_history: list[dict[str, Any]] | None = None,
+        _proof: UpgradeEvidenceRead | None = None,
     ) -> ReviewResolution:
         workflow_revision, contract_revision = self._workflow_context(metadata)
         unit_id, chapter, source_sha256, translation_sha256 = self._artifact_identity(
@@ -320,7 +321,7 @@ class ReviewLedgerManager:
             try:
                 current = adopted_pass(
                     self.repository.storage, metadata, chapter,
-                    history, source_sha256, translation_sha256,
+                    history, source_sha256, translation_sha256, proof=_proof,
                 )
             except EvidenceUpgradeError as exc:
                 raise ReviewEvidenceError(f"invalid workflow upgrade evidence: {exc}") from exc
@@ -353,6 +354,7 @@ class ReviewLedgerManager:
         for record in ledger["records"]:
             by_unit.setdefault(record["unit_id"], []).append(record)
 
+        proof = UpgradeEvidenceRead(self.repository.storage, metadata)
         resolutions: list[ReviewResolution] = []
         seen: set[int] = set()
         for index, chapter in enumerate(chapters):
@@ -370,6 +372,7 @@ class ReviewLedgerManager:
                     progress, metadata, number,
                     chapter_record=chapter,
                     indexed_history=by_unit.get(unit_id, []),
+                    _proof=proof,
                 )
             )
         return sorted(resolutions, key=lambda resolution: resolution.chapter_number)

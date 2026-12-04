@@ -204,13 +204,44 @@ def _read_upgrade_bridge(
     return data, lineage
 
 
+BridgeData = tuple[dict[str, Any] | None, list[dict[str, str]] | None]
+
+class UpgradeEvidenceRead:
+    """Lazy verified proof, scoped to one read-only batch on one book."""
+    def __init__(self, storage: StorageBackend, metadata: Mapping[str, Any]):
+        self._storage = storage
+        self._metadata = metadata
+        self._result: BridgeData | None = None
+        self._error: str | None = None
+
+    def read(self, storage: StorageBackend, metadata: Mapping[str, Any]) -> BridgeData:
+        if storage is not self._storage or metadata is not self._metadata:
+            raise EvidenceUpgradeError("workflow upgrade proof belongs to another read batch")
+        if self._error is not None:
+            raise EvidenceUpgradeError(self._error)
+        if self._result is None:
+            try:
+                self._result = _read_upgrade_bridge(self._storage, self._metadata)
+            except EvidenceUpgradeError as exc:
+                self._error = str(exc)
+                raise
+        return self._result
+
+
 def adopted_acceptance(
     storage: StorageBackend,
     metadata: Mapping[str, Any],
     chapter: Mapping[str, Any],
+    *,
+    proof: UpgradeEvidenceRead | None = None,
 ) -> dict[str, Any] | None:
     """Authorize an OLD acceptance only for exact original bytes and target pin."""
-    document, lineage = _read_upgrade_bridge(storage, metadata)
+    data = proof.read(storage, metadata) if proof is not None else _read_upgrade_bridge(storage, metadata)
+    return _acceptance_for_bridge(data, chapter)
+
+
+def _acceptance_for_bridge(data: BridgeData, chapter: Mapping[str, Any]) -> dict[str, Any] | None:
+    document, lineage = data
     if document is None:
         return None
     unit_id = chapter.get("unit_id")
@@ -241,15 +272,18 @@ def adopted_pass(
     history: list[dict[str, Any]],
     source_sha256: str,
     translation_sha256: str,
+    *,
+    proof: UpgradeEvidenceRead | None = None,
 ) -> dict[str, Any] | None:
     """Return the ORIGINAL PASS, never a reconstructed/new-revision review."""
-    entry = adopted_acceptance(storage, metadata, chapter)
+    data = proof.read(storage, metadata) if proof is not None else _read_upgrade_bridge(storage, metadata)
+    entry = _acceptance_for_bridge(data, chapter)
     if (entry is None or not history or entry["pass_record_id"] is None
             or entry["source_sha256"] != source_sha256
             or entry["translation_sha256"] != translation_sha256):
         return None
     original = history[-1]
-    bridge = read_upgrade_bridge(storage, metadata)
+    bridge = data[0]
     assert bridge is not None
     if (original.get("record_id") != entry["pass_record_id"]
             or original.get("outcome") != "PASS"
