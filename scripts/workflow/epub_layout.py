@@ -5,6 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import io
+import posixpath
+import zipfile
+from xml.etree import ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -145,7 +149,7 @@ def validate_identity(value):
     require(isinstance(value["manifest_sha256"], str) and HASH.fullmatch(value["manifest_sha256"]),
             "invalid manifest hash")
     require(isinstance(value["asset_sha256"], dict) and all(
-        ASSET_ID.fullmatch(k) and isinstance(v, str) and HASH.fullmatch(v)
+        isinstance(k, str) and ASSET_ID.fullmatch(k) and isinstance(v, str) and HASH.fullmatch(v)
         for k, v in value["asset_sha256"].items()), "invalid asset hashes")
 
 
@@ -220,7 +224,8 @@ def load_layout(root: Path, relative: str, metadata, progress, snapshot):
         width, height = jpeg_dimensions(data)
         is_cover = entry["path"] == metadata.get("cover_path")
         name = Path(entry["path"]).name if is_cover else "layout-" + aid + ".jpg"
-        require(name not in names, "duplicate package asset name")
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) and name not in names,
+                "unsafe or duplicate package asset name")
         asset = Asset(name, data, entry["sha256"], entry["path"], width, height)
         if is_cover:
             require(snapshot["cover"] and snapshot["cover"]["sha256"] == asset.sha256,
@@ -268,3 +273,60 @@ def load_layout(root: Path, relative: str, metadata, progress, snapshot):
                 "asset_sha256": {aid: asset.sha256 for aid, asset in assets.items()}}
     validate_identity(identity)
     return Layout(units, assets, targets, cover, identity)
+
+
+def validate_layout_package(content: bytes, layout: Layout):
+    """Check the emitted resources, links, placements and unmodified body text."""
+    from .epub_output import render_markdown_xhtml
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        package = ET.fromstring(archive.read("EPUB/package.opf"))
+        items = {item.attrib["id"]: item for item in package.findall(".//{*}manifest/{*}item")}
+        docs = [items[node.attrib["idref"]].attrib["href"]
+                for node in package.findall(".//{*}spine/{*}itemref")]
+        require(len(docs) == len(layout.units), "package unit count mismatch")
+        declared = {item.attrib["href"]: item.attrib["media-type"] for item in items.values()}
+        require(len(declared) == len(items), "duplicate package resource href")
+        asset_files = {"images/" + asset.name: asset for asset in layout.assets.values()}
+        for path, asset in asset_files.items():
+            require(declared.get(path) == "image/jpeg" and "EPUB/" + path in archive.namelist()
+                    and archive.read("EPUB/" + path) == asset.content,
+                    "package asset differs from declared bytes")
+        require({path for path, media in declared.items() if media.startswith("image/")} == set(asset_files),
+                "unexpected image in package manifest")
+
+        unit_files = dict(zip(layout.units, docs))
+        roots = {path: ET.fromstring(archive.read("EPUB/" + path)) for path in docs}
+        seen_targets = set()
+        for uid, unit in layout.units.items():
+            path = unit_files[uid]
+            body = roots[path].find(".//{*}body")
+            require(body is not None, "missing unit body")
+            baseline = ET.fromstring(render_markdown_xhtml(
+                "Validation", unit.markdown, language="und", defer_fragment_validation=True
+            )).find(".//{*}body")
+            # Leading images and generated anchors must not change the text stream.
+            # Compare text tokens, ignoring formatting-only whitespace.
+            normalized = lambda node: " ".join("".join(node.itertext()).split())
+            require(normalized(body) == normalized(baseline), "rendered unit text changed")
+            expected_images = [ET.fromstring(markup) for markup in unit.leading]
+            expected_images += [ET.fromstring(markup).find("img") for _, markup in sorted(unit.scenes.items())]
+            actual_images = list(body.iter("{http://www.w3.org/1999/xhtml}img"))
+            require([node.attrib for node in actual_images] == [node.attrib for node in expected_images],
+                    "image placements differ from declared order")
+            require(len(list(body.iter("{http://www.w3.org/1999/xhtml}hr"))) ==
+                    unit.scene_count - len(unit.scenes), "unreplaced scene markers differ")
+            for image in actual_images:
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), image.attrib["src"]))
+                require(target in asset_files, "image reference is not a declared resource")
+            for anchor in body.iter("{http://www.w3.org/1999/xhtml}a"):
+                href = anchor.attrib.get("href", "")
+                destination, sep, fragment = href.partition("#")
+                if not sep or not fragment.startswith("bt-unit-") or "://" in destination:
+                    continue
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), destination)) if destination else path
+                require(fragment in layout.targets and target == unit_files[layout.targets[fragment]],
+                        "stable href points to the wrong unit")
+                require(sum(node.attrib.get("id") == fragment for node in roots[target].iter()) == 1,
+                        "stable href has no unique anchor")
+                seen_targets.add(fragment)
+        require(seen_targets == set(layout.targets), "package stable links differ from manifest")

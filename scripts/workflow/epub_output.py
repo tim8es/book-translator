@@ -620,6 +620,8 @@ def build_epub_bytes(
         filename = f"{number:03d}-{slug}.xhtml"
         unit_layout = None
         if layout is not None:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", filename):
+                raise EpubOutputError("unsafe layout unit filename")
             uid = unit_id_for_chapter(unit)
             if uid not in layout.units or uid in layout_files or markdown != layout.units[uid].markdown:
                 raise EpubOutputError("layout unit identity or Markdown changed")

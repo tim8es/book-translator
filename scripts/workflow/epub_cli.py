@@ -23,7 +23,7 @@ from .epub_output import (
 )
 from .epub_preserve import (build as build_preserved_epub, validate as validate_preserved_epub,
                              MODE as PRESERVE_MODE, PreservedEpubError)
-from .epub_layout import load_layout
+from .epub_layout import load_layout, validate_layout_package
 from .claims import unit_id_for_chapter
 from .filesystem import FilesystemStorage
 from .repository import RepositoryError, WorkflowStateRepository
@@ -342,13 +342,15 @@ def _cover_payload(context):
     return {"name": PurePosixPath(path).name, "media_type": media_type, "content": content}
 
 
-def _validate_selected(content: bytes, context) -> None:
+def _validate_selected(content: bytes, context, *, check_layout: bool = True) -> None:
     metadata = context["metadata"].data
     if metadata.get("layout_mode") == PRESERVE_MODE:
         source = context["book_dir"] / "source" / metadata["source_file"]
         validate_preserved_epub(content, source=source, expected_docs=len(__import__("workflow.epub_preserve", fromlist=["analyze"]).analyze(source)[0]))
     else:
         validate_epub_bytes(content, expected_unit_count=len(context["progress"].data["chapters"]))
+        if check_layout and context.get("layout") is not None:
+            validate_layout_package(content, context["layout"])
 
 
 def _stored_output_status(context, *, requested_artifact_path: str | None = None) -> dict[str, Any]:
@@ -367,7 +369,7 @@ def _stored_output_status(context, *, requested_artifact_path: str | None = None
     except StorageError as exc:
         return {"state": "invalid", "reason": str(exc)}
     try:
-        _validate_selected(stored_artifact.content, context)
+        _validate_selected(stored_artifact.content, context, check_layout=False)
     except (EpubOutputError, PreservedEpubError) as exc:
         return {"state": "invalid", "reason": str(exc), "artifact_path": manifest["artifact_path"]}
     status = resolve_output_status(
@@ -376,6 +378,13 @@ def _stored_output_status(context, *, requested_artifact_path: str | None = None
         current_fingerprint=context["fingerprint"],
         expected_unit_count=len(context["progress"].data["chapters"]),
     )
+    if status["state"] == "current" and context.get("layout") is not None:
+        try:
+            if manifest.get("layout") != context["layout"].identity:
+                raise EpubOutputError("output layout identity mismatch")
+            validate_layout_package(stored_artifact.content, context["layout"])
+        except EpubOutputError as exc:
+            return {"state": "invalid", "reason": str(exc), "artifact_path": manifest["artifact_path"]}
     if context["structural_errors"] and status["state"] == "current":
         return {
             "state": "invalid",
