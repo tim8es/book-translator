@@ -71,6 +71,7 @@ class PdfMarkdownLayoutTests(unittest.TestCase):
                                   "scene_count": 0 if number == 1 else 2})
         self.doc = {
             "mode": MODE, "workflow_revision": "test-revision",
+            "modified": "2024-02-29T12:34:56Z",
             "source_revision_id": "source-000001", "source_sha256": digest(pdf),
             "pdf": {"path": "input.pdf", "sha256": digest(pdf)},
             "units": self.bindings, "assets": [],
@@ -250,6 +251,71 @@ class PdfMarkdownLayoutTests(unittest.TestCase):
                       repository_commit=None, state_revisions={"metadata": "m", "progress": "p", "review_ledger": "r"})
         self.assertNotIn("layout", build_output_manifest(**kwargs))
         self.assertEqual(build_output_manifest(**kwargs, layout=first)["layout"], first)
+
+    def test_modified_metadata_is_unique_deterministic_and_identity_bound(self):
+        first = self.load()
+        data = self.build(first)
+        self.assertEqual(data, self.build(first))
+        self.assertEqual(first.identity["modified"], self.doc["modified"])
+        validate_layout_package(data, first)
+
+        def modified_nodes(archive):
+            package = ET.fromstring(archive.read("EPUB/package.opf"))
+            return package.findall("./{http://www.idpf.org/2007/opf}metadata/"
+                                   "{http://www.idpf.org/2007/opf}meta[@property='dcterms:modified']")
+
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertEqual([node.text for node in modified_nodes(archive)],
+                             ["2024-02-29T12:34:56Z"])
+
+        self.doc["modified"] = "2024-03-01T00:00:00Z"
+        second = self.load()
+        self.assertNotEqual(first.identity, second.identity)
+        snapshots = []
+        for layout in (first, second):
+            snapshot = copy.deepcopy(self.snapshot)
+            snapshot["build_config"]["layout"] = layout.identity
+            snapshots.append(input_fingerprint(snapshot))
+        self.assertNotEqual(*snapshots)
+        self.assertNotEqual(data, self.build(second))
+        with zipfile.ZipFile(io.BytesIO(self.build(second))) as archive:
+            self.assertEqual([node.text for node in modified_nodes(archive)],
+                             ["2024-03-01T00:00:00Z"])
+        with self.assertRaisesRegex(EpubOutputError, "dcterms:modified"):
+            validate_layout_package(data, second)
+
+        # Removing or duplicating only the OPF element must fail validation.
+        for replacement in (b"", b'<meta property="dcterms:modified">2024-02-29T12:34:56Z</meta>' * 2):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(buffer, "w") as target:
+                for info in source.infolist():
+                    member = source.read(info.filename)
+                    if info.filename == "EPUB/package.opf":
+                        member = member.replace(
+                            b'<meta property="dcterms:modified">2024-02-29T12:34:56Z</meta>', replacement)
+                    target.writestr(info, member)
+            with self.assertRaisesRegex(EpubOutputError, "dcterms:modified"):
+                validate_layout_package(buffer.getvalue(), first)
+
+        ordinary = copy.deepcopy(self.payloads)
+        ordinary[0]["markdown"] = "# Contents\n\nPlain text.\n"
+        default = build_epub_bytes(book_slug="sample", title="Synthetic", author=None,
+                                   language="en", units=ordinary, fingerprint="a" * 64)
+        with zipfile.ZipFile(io.BytesIO(default)) as archive:
+            self.assertEqual(modified_nodes(archive), [])
+
+    def test_modified_manifest_rejects_missing_or_invalid_utc(self):
+        for value in (None, "", 123, "2024-02-30T12:34:56Z",
+                      "2024-02-29T24:00:00Z", "2024-02-29T12:34:60Z",
+                      "2024-02-29T12:34:56+03:00", "2024-02-29T12:34:56+00:00",
+                      "2024-02-29T12:34:56.000Z", "2024-02-29T12:34Z"):
+            with self.subTest(value=value):
+                self.doc["modified"] = value
+                with self.assertRaisesRegex(EpubOutputError, "modified"):
+                    self.load()
+        del self.doc["modified"]
+        with self.assertRaisesRegex(EpubOutputError, "layout manifest"):
+            self.load()
 
     def test_review_gate_precedes_opt_in(self):
         docs = tuple(SimpleNamespace(data=data) for data in (self.metadata, self.progress, {}))

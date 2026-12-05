@@ -24,6 +24,17 @@ existing semantics; this profile is not a review bypass.
 Strict JSON object, no extra fields or duplicate keys:
 
 - `mode`: exactly `pdf_markdown_assets_v1`.
+- `modified`: required explicit timestamp of the approved edition or validation,
+  in canonical ISO 8601 UTC seconds form `YYYY-MM-DDTHH:MM:SSZ` (for example,
+  `2024-02-29T12:34:56Z`, synthetic only). Invalid dates, offsets, fractions,
+  and missing values are rejected. Supply the confirmed timestamp when
+  preparing the manifest; the builder never chooses the current time.
+  The exact value is included in the build identity and output manifest's
+  `layout.modified`, and rendered as exactly one package-level
+  `<meta property="dcterms:modified">…</meta>` in OPF metadata.
+  Changing the timestamp invalidates the previous build fingerprint.
+  Existing draft opt-in manifests need this explicit field before reuse;
+  default builds and original-XHTML preservation are unaffected.
 - `workflow_revision`, `source_revision_id`, `source_sha256`: exact active
   workflow and canonical source identity.
 - `pdf`: object with `path` and `sha256`. For a canonical PDF the SHA must

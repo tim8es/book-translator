@@ -10,6 +10,7 @@ import posixpath
 import zipfile
 from xml.etree import ElementTree as ET
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Mapping
 from html import escape
@@ -161,8 +162,21 @@ class Layout:
     identity: dict
 
 
+def validate_modified(value):
+    """Require EPUB's canonical UTC timestamp with seconds, no clock fallback."""
+    require(isinstance(value, str) and
+            re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value),
+            "modified must be UTC YYYY-MM-DDTHH:MM:SSZ")
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise EpubOutputError("PDF/Markdown layout: invalid modified timestamp") from exc
+    return value
+
+
 def validate_identity(value):
-    fields(value, "mode manifest_sha256 asset_sha256", "output layout identity")
+    fields(value, "mode manifest_sha256 asset_sha256 modified", "output layout identity")
+    validate_modified(value["modified"])
     require(value["mode"] == MODE, "unknown layout profile")
     require(isinstance(value["manifest_sha256"], str) and HASH.fullmatch(value["manifest_sha256"]),
             "invalid manifest hash")
@@ -180,8 +194,9 @@ def load_layout(root: Path, relative: str, metadata, progress, snapshot):
         doc = json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, UnicodeError) as exc:
         raise EpubOutputError("invalid layout JSON") from exc
-    fields(doc, "mode workflow_revision source_revision_id source_sha256 pdf units assets placements targets",
+    fields(doc, "mode workflow_revision source_revision_id source_sha256 pdf units assets placements targets modified",
            "layout manifest")
+    modified = validate_modified(doc["modified"])
     require(doc["mode"] == MODE, "unknown layout profile")
     require(doc["workflow_revision"] == snapshot["workflow_revision"], "stale workflow revision")
     source = snapshot["metadata"]
@@ -287,7 +302,7 @@ def load_layout(root: Path, relative: str, metadata, progress, snapshot):
     require(isinstance(targets, dict) and all(
         isinstance(uid, str) and uid in units and fragment == "bt-unit-" + uid
         for fragment, uid in targets.items()), "invalid stable link target")
-    identity = {"mode": MODE, "manifest_sha256": digest(raw),
+    identity = {"mode": MODE, "manifest_sha256": digest(raw), "modified": modified,
                 "asset_sha256": {aid: asset.sha256 for aid, asset in assets.items()}}
     validate_identity(identity)
     return Layout(units, assets, targets, cover, identity)
@@ -298,6 +313,14 @@ def validate_layout_package(content: bytes, layout: Layout):
     from .epub_output import render_markdown_xhtml
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         package = ET.fromstring(archive.read("EPUB/package.opf"))
+        expected_modified = validate_modified(layout.identity["modified"])
+        modified_nodes = package.findall(".//{http://www.idpf.org/2007/opf}meta[@property='dcterms:modified']")
+        metadata_nodes = package.findall("./{http://www.idpf.org/2007/opf}metadata/"
+                                         "{http://www.idpf.org/2007/opf}meta[@property='dcterms:modified']")
+        require(len(modified_nodes) == 1 and len(metadata_nodes) == 1 and
+                metadata_nodes[0].text == expected_modified and
+                "refines" not in metadata_nodes[0].attrib and len(metadata_nodes[0]) == 0,
+                "package must contain exactly one matching dcterms:modified metadata element")
         items = {item.attrib["id"]: item for item in package.findall(".//{*}manifest/{*}item")}
         docs = [items[node.attrib["idref"]].attrib["href"]
                 for node in package.findall(".//{*}spine/{*}itemref")]

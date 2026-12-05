@@ -725,6 +725,12 @@ def build_epub_bytes(
                 manifest_items.append(f'<item id="layout-{aid}" href="images/{asset.name}" media-type="image/jpeg"/>')
 
     creator = f"    <dc:creator>{escaped_author}</dc:creator>\n" if author and author.strip() else ""
+    modified_meta = ""
+    if layout is not None:
+        from .epub_layout import validate_identity
+        validate_identity(layout.identity)
+        modified = html_escape(layout.identity["modified"])
+        modified_meta = f'    <meta property="dcterms:modified">{modified}</meta>\n'
     opf = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">\n'
@@ -733,6 +739,7 @@ def build_epub_bytes(
         f'    <dc:title>{escaped_title}</dc:title>\n'
         f"{creator}"
         f'    <dc:language>{escaped_language}</dc:language>\n'
+        f"{modified_meta}"
         '  </metadata>\n'
         '  <manifest>\n    '
         + "\n    ".join(manifest_items)
