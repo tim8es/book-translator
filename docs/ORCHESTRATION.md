@@ -96,6 +96,42 @@ python scripts/corpus.py restore <book-slug> <source-file>
 
 Do not repair missing extracted chapters one at a time. Do not substitute a later edition or same-named source whose identity differs. After restore, run structural validation and `python scripts/corpus.py verify <book-slug>` before dispatching literary work.
 
+### Optional PDF layout trial for newly initialized ChatOps books
+
+Use this trial only when the new book comes from a PDF and the requested
+EPUB should retain its original layout elements. It is not a new default
+extractor, a requirement for text-only output, or a migration for existing
+books. Do not use it to change Auto, Telegram intake, or source-EPUB
+preservation. Keep the original PDF unchanged.
+
+1. Before dispatching literary work, compare the original PDF (including
+   rendered pages) with the derived corpus. Record the original file SHA-256,
+   canonical source revision, PDF page ranges and expected reading-order
+   units. Inventory cover and title, readable credits, contents labels and
+   destinations, and scene-break positions in the per-book handoff. Distinguish
+   absent-in-source, preserved, and not yet verified. Check the navigation
+   targets, not just the visible labels. Compare a representative body page
+   for column order, paragraph breaks, omissions, running headers and footers.
+   For a scan or ambiguous extraction, explicitly record what remains uncertain;
+   OCR or a sample comparison is not proof of whole-book text coverage.
+2. Keep meaningful material such as credits and contents labels in canonical
+   source units so it follows normal translation and independent review.
+   Store only verified artwork and its placements as derived layout inputs,
+   never as replacement text. Before work starts, correct and reseal incomplete
+   input through the existing source-handling flow. If accepted work already
+   exists, use the pinned source-revision flow; never edit sealed extraction
+   files or quietly reuse stale hashes.
+3. In an isolated sample copy, assemble a preview containing the cover, title,
+   a linked contents entry and a representative body scene break using an
+   explicitly selected compatible EPUB builder. Inspect rendered pages, open
+   the test link and run EPUBCheck. Record the builder revision, result and
+   unresolved gaps in the existing book handoff. Explicitly label unreviewed
+   output as preview; do not weaken the final independent-review gate.
+4. If an element cannot be verified, report the specific gap and keep any
+   claim of layout fidelity pending. This trial does not turn a preview into
+   a final deliverable or change the existing corpus validation. A plain
+   EPUB may remain an option if the owner accepts that narrower output.
+
 ## Source edition changes
 
 A later edition is not corpus repair. If a supplied source has a different trusted identity, follow `docs/SOURCE_UPDATES.md` instead of overwriting the active source or using `corpus.py restore`.
