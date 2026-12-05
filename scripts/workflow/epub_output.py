@@ -432,15 +432,25 @@ def render_markdown_xhtml(title: str, markdown: str, *, language: str,
     lines = normalized.split("\n")
     body: list[str] = []
     index = 0
-    scene = 0
+    substitutions = {}
+    if unit_layout is not None:
+        from .epub_layout import scene_marker_positions
+        positions = scene_marker_positions(markdown)
+        if len(positions) != unit_layout.scene_count or not set(unit_layout.scenes) <= set(positions.values()):
+            raise EpubOutputError("layout scene count or placement differs from rendered Markdown")
+        substitutions = {line: unit_layout.scenes[ordinal] for line, ordinal in positions.items()
+                         if ordinal in unit_layout.scenes}
     while index < len(lines):
         line = lines[index]
         if not line.strip():
             index += 1
             continue
+        if index in substitutions:
+            body.append(substitutions.pop(index))
+            index += 1
+            continue
         if line.strip() == "<!-- bt-scene-break -->":
-            scene += 1
-            body.append(unit_layout.scenes.get(scene, "<hr/>") if unit_layout else "<hr/>")
+            body.append("<hr/>")
             index += 1
             continue
         local_anchor = _LOCAL_ANCHOR.fullmatch(line.strip())
@@ -510,6 +520,7 @@ def render_markdown_xhtml(title: str, markdown: str, *, language: str,
             candidate = lines[index]
             if (
                 candidate.strip().startswith("```")
+                or index in substitutions
                 or candidate.strip() == "<!-- bt-scene-break -->"
                 or _HEADING_RE.match(candidate)
                 or candidate.startswith("- ")
@@ -524,8 +535,8 @@ def render_markdown_xhtml(title: str, markdown: str, *, language: str,
     if not body:
         raise EpubOutputError("chapter markdown rendered no body content")
     if unit_layout is not None:
-        if scene != unit_layout.scene_count:
-            raise EpubOutputError("layout scene count differs from rendered Markdown")
+        if substitutions:
+            raise EpubOutputError("layout scene placement was not rendered")
         body = list(unit_layout.leading) + body
     escaped_title = html_escape(title)
     escaped_language = html_escape(language, quote=True)

@@ -14,10 +14,11 @@ from xml.etree import ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from workflow.epub_cli import EpubCliError, _build_identity
-from workflow.epub_layout import MODE, digest, load_layout, validate_layout_package
+from workflow.epub_layout import (MODE, UnitLayout, digest, load_layout, marker_count,
+                                  validate_layout_package)
 from workflow.epub_output import (
     EpubOutputError, build_epub_bytes, build_input_snapshot,
-    build_output_manifest, input_fingerprint, validate_epub_bytes,
+    build_output_manifest, input_fingerprint, render_markdown_xhtml, validate_epub_bytes,
 )
 
 # Generated with Pillow: Image.new("L", (2, 2), 255).save(
@@ -151,6 +152,55 @@ class PdfMarkdownLayoutTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(build_epub_bytes(**kwargs))) as z:
             self.assertNotIn("EPUB/images/layout-scene.jpg", z.namelist())
             self.assertEqual(z.read("EPUB/text/002-unit-2.xhtml").count(b"<hr/>"), 2)
+
+    def test_mixed_standalone_scene_markers_and_unmapped_legacy_rendering(self):
+        markdown = (
+            "# Destination\n\n"
+            "Before.\n***\nBetween.\n\n"
+            "~~~text\n***\n~~~\n\n"
+            "```text\n***\n<!-- bt-scene-break -->\n```\n\n"
+            "<!-- bt-scene-break -->\n\nAfter.\n\n"
+            "***\n\n"
+            "Ordinary **** and inline *** text.\n\n"
+            "<!-- bt-scene-break -->\n\nEnd.\n"
+        )
+        chapter = self.progress["chapters"][1]
+        for key in ("source_path", "translation_path"):
+            self.write(chapter[key], markdown.encode())
+        self.payloads[1]["markdown"] = markdown
+        self.doc["units"][1].update(
+            source_sha256=digest(markdown.encode()), translation_sha256=digest(markdown.encode()),
+            scene_count=4,
+        )
+        self.snapshot = build_input_snapshot(self.metadata, self.progress, [],
+                                             lambda p: (self.book / p).read_bytes(), preview=True)
+        self.assertEqual(marker_count(markdown), 4)
+        self.assertEqual(marker_count(markdown.replace("\n", "\r\n")), 4)
+        self.assertEqual(marker_count("****\n* * *\ninline *** text\n"), 0)
+
+        legacy = render_markdown_xhtml("Destination", markdown, language="en")
+        no_placements = UnitLayout(markdown, 4, {}, ())
+        self.assertEqual(legacy, render_markdown_xhtml(
+            "Destination", markdown, language="en", unit_layout=no_placements
+        ))
+        layout = self.load()
+        data = self.build(layout)
+        validate_layout_package(data, layout)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            chapter_bytes = archive.read("EPUB/text/002-unit-2.xhtml")
+        scene_src = b'src="../images/layout-scene.jpg"'
+        self.assertEqual(chapter_bytes.count(scene_src), 2)
+        first, second = chapter_bytes.index(scene_src), chapter_bytes.rindex(scene_src)
+        self.assertLess(chapter_bytes.index(b"Before."), first)
+        self.assertLess(first, chapter_bytes.index(b"Between."))
+        self.assertLess(chapter_bytes.index(b"</pre>"), second)
+        self.assertLess(second, chapter_bytes.index(b"After."))
+        self.assertIn(b"<pre><code>***\n&lt;!-- bt-scene-break --&gt;</code></pre>", chapter_bytes)
+        self.assertIn(b"<p>~~~text *** ~~~</p>", chapter_bytes)
+        self.assertIn(b"<p>***</p>", chapter_bytes)
+        self.assertEqual(chapter_bytes.count(b"<hr/>"), 1)
+        for key in ("source_path", "translation_path"):
+            self.assertEqual((self.book / chapter[key]).read_bytes(), markdown.encode())
 
     def test_fail_closed_bindings(self):
         for mutation in (

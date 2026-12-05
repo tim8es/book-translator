@@ -9,7 +9,7 @@ import io
 import posixpath
 import zipfile
 from xml.etree import ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping
 from html import escape
@@ -100,16 +100,34 @@ def jpeg_dimensions(data):
     raise EpubOutputError("JPEG has no supported frame")
 
 
+def is_scene_marker(line):
+    """Recognize only the two standalone spellings, allowing surrounding whitespace."""
+    return line.strip() in (MARKER, "***")
+
+
+def scene_marker_positions(markdown):
+    """Map zero-based line positions to one-based scene ordinals outside fences."""
+    fence = None
+    positions = {}
+    lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if fence is not None:
+            if stripped.startswith(fence):
+                fence = None
+            continue
+        if stripped.startswith(chr(96) * 3):
+            fence = chr(96) * 3
+        elif stripped.startswith("~~~"):
+            fence = "~~~"
+        elif is_scene_marker(line):
+            positions[index] = len(positions) + 1
+    require(fence is None, "unterminated Markdown fence")
+    return positions
+
+
 def marker_count(markdown):
-    fenced = False
-    count = 0
-    for line in markdown.splitlines():
-        if line.strip().startswith(chr(96) * 3):
-            fenced = not fenced
-        elif not fenced and line.strip() == MARKER:
-            count += 1
-    require(not fenced, "unterminated Markdown fence")
-    return count
+    return len(scene_marker_positions(markdown))
 
 
 @dataclass(frozen=True)
@@ -301,8 +319,15 @@ def validate_layout_package(content: bytes, layout: Layout):
             path = unit_files[uid]
             body = roots[path].find(".//{*}body")
             require(body is not None, "missing unit body")
+            # For the text baseline, substitute only the approved placements
+            # with text-free rules. Unmapped stars still use the legacy renderer,
+            # including its original paragraph grouping; fenced stars are text.
+            baseline_layout = replace(
+                unit, scenes={ordinal: "<hr/>" for ordinal in unit.scenes}, leading=()
+            )
             baseline = ET.fromstring(render_markdown_xhtml(
-                "Validation", unit.markdown, language="und", defer_fragment_validation=True
+                "Validation", unit.markdown, language="und", defer_fragment_validation=True,
+                unit_layout=baseline_layout,
             )).find(".//{*}body")
             # Leading images and generated anchors must not change the text stream.
             # Compare text tokens, ignoring formatting-only whitespace.
@@ -314,7 +339,8 @@ def validate_layout_package(content: bytes, layout: Layout):
             require([node.attrib for node in actual_images] == [node.attrib for node in expected_images],
                     "image placements differ from declared order")
             require(len(list(body.iter("{http://www.w3.org/1999/xhtml}hr"))) ==
-                    unit.scene_count - len(unit.scenes), "unreplaced scene markers differ")
+                    len(list(baseline.iter("{http://www.w3.org/1999/xhtml}hr"))) - len(unit.scenes),
+                    "unreplaced scene markers differ")
             for image in actual_images:
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(path), image.attrib["src"]))
                 require(target in asset_files, "image reference is not a declared resource")

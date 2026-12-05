@@ -34,7 +34,9 @@ Strict JSON object, no extra fields or duplicate keys:
 - `units`: all units in progress order; each has `unit_id`,
   `source_sha256`, `translation_sha256`, `scene_count`. Hashes refer to exact
   extracted and translated Markdown bytes, and count is the number of
-  standalone workflow scene markers outside fenced code in each.
+  standalone scene markers in each: exactly `***` or `<!-- bt-scene-break -->`
+  (surrounding whitespace allowed), outside fenced code. Both spellings share
+  the same one-based ordinal sequence; inline stars and other spellings do not count.
 - `assets`: objects with unique `id`, `path`, `media_type` (only
   `image/jpeg`), `size_bytes`, `sha256`. Paths are relative to the book;
   traversal, absolute paths and symlink components are rejected. JPEG
@@ -46,7 +48,8 @@ Strict JSON object, no extra fields or duplicate keys:
   OPF cover-image resource. Title has nonempty approved alternative text.
   Scene-divider adds a one-based `marker` within a unit, replaces only that
   standalone marker, and may reuse a JPEG. Unmapped markers retain their
-  ordinary horizontal rule. No new text units, credit paragraphs, or
+  existing renderer appearance: the workflow comment renders as a horizontal
+  rule, while literal `***` follows the ordinary Markdown rendering. No new text units, credit paragraphs, or
   arbitrary XHTML/CSS are accepted; meaningful credit content needs separate
   literary approval, not a packaging rewrite.
 - `targets`: object mapping each actually used reserved fragment without
