@@ -149,6 +149,43 @@ T1 -> R1 -> durable state -> T2 -> R2 -> durable state
 
 Explicit parallel execution is invocation-scoped only through `resume --parallel N` with `N > 1`.
 
+## First-chapter pilot before manual ChatOps fan-out
+
+For a newly initialized book in manually coordinated ChatOps, complete a
+small editorial pilot after corpus preflight and before the first parallel
+translation dispatch. This applies to new runs governed by this contract,
+not to existing pinned books, resumed books with literary work already
+underway, source-edition updates, Auto, or Telegram intake. Do not create a
+second queue, change the pin, or add a new lifecycle state.
+
+1. Choose the first two substantive reading-order units. If the whole scope
+   has only one substantive unit, use that one. A cover or navigation-only
+   unit is not a terminology sample; all such units still follow their normal
+   review and build requirements. Keep the pilot in reading order.
+2. Use the normal sequential path for each pilot unit: Translator claim,
+   translation acceptance, claim release, independent Reviewer claim,
+   review, and downstream acceptance through the ordinary lifecycle.
+   Compare recurring supported names, terms and voice across the sample;
+   do not invent empty decisions or reopen reviewed units implicitly.
+3. Reconcile supported glossary/style proposals through the existing ChatOps
+   proposal path after releasing the corresponding claim. Persist accepted
+   decisions in the book state repository. If no decision is warranted, note
+   that outcome in the existing handoff; do not manufacture a glossary entry.
+   If a changed rendering affects a reviewed pilot unit, use the existing
+   correction/reopening path and require independent review of the change.
+4. After the pilot units have current independent PASS evidence and relevant
+   proposals are resolved, re-read repository HEAD and the current glossary
+   and style snapshots. Use those values for the first eligible parallel
+   dispatch. Parallelism must still be explicitly authorized; the pilot cannot
+   grant it. If a claim is stale or review is blocked, use the existing recovery
+   path instead of bypassing a guard.
+
+Example: for a new book with a cover and three short story chapters, pilot
+chapters 1 and 2. An independently reviewed recurring term can be reconciled
+after the relevant claim is released; chapter 3 then uses the updated snapshot.
+The cover still follows the existing pipeline. For a resumed book with ongoing
+chapter work, continue from durable state without inserting the pilot.
+
 ## Manually opened parallel chat sessions
 
 The user creates chat sessions explicitly. The workflow **never assumes it can
