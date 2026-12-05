@@ -23,6 +23,8 @@ from .epub_output import (
 )
 from .epub_preserve import (build as build_preserved_epub, validate as validate_preserved_epub,
                              MODE as PRESERVE_MODE, PreservedEpubError)
+from .epub_layout import load_layout, validate_layout_package
+from .claims import unit_id_for_chapter
 from .filesystem import FilesystemStorage
 from .repository import RepositoryError, WorkflowStateRepository
 from .reviews import ReviewError, ReviewLedgerManager
@@ -200,6 +202,7 @@ def _build_identity(
     *,
     preview: bool,
     strict: bool,
+    layout_manifest: str | None = None,
 ):
     book_dir = _book_directory(root, slug)
     storage = FilesystemStorage(book_dir)
@@ -253,6 +256,10 @@ def _build_identity(
             preview=preview,
             cover_reader=reader,
         )
+        layout = None
+        if layout_manifest is not None:
+            layout = load_layout(book_dir, layout_manifest, metadata_doc.data, progress_doc.data, snapshot)
+            snapshot["build_config"]["layout"] = layout.identity
         fingerprint = input_fingerprint(snapshot)
     except EpubOutputError as exc:
         raise EpubCliError(str(exc)) from exc
@@ -275,6 +282,7 @@ def _build_identity(
             ).hexdigest()
     return {
         "link_bindings": link_bindings,
+        "layout": layout,
         "book_dir": book_dir,
         "storage": storage,
         "repository": repository,
@@ -300,8 +308,13 @@ def _unit_payloads(context) -> list[dict[str, Any]]:
             markdown = reader(path).decode("utf-8")
         except UnicodeDecodeError as exc:
             raise EpubCliError(f"translation is not valid UTF-8: {path}") from exc
+        if context.get("layout") is not None:
+            uid = unit_id_for_chapter(chapter)
+            if markdown != context["layout"].units[uid].markdown:
+                raise EpubCliError("layout translation changed during build")
         units.append(
             {
+                **({"unit_id": unit_id_for_chapter(chapter)} if context.get("layout") is not None else {}),
                 "number": chapter["number"],
                 "title": chapter["title"],
                 "slug": chapter["slug"],
@@ -312,6 +325,9 @@ def _unit_payloads(context) -> list[dict[str, Any]]:
 
 
 def _cover_payload(context):
+    if context.get("layout") is not None and context["layout"].cover is not None:
+        cover = context["layout"].cover
+        return {"name": cover.name, "media_type": "image/jpeg", "content": cover.content}
     path = context["metadata"].data.get("cover_path")
     if path is None:
         return None
@@ -326,13 +342,15 @@ def _cover_payload(context):
     return {"name": PurePosixPath(path).name, "media_type": media_type, "content": content}
 
 
-def _validate_selected(content: bytes, context) -> None:
+def _validate_selected(content: bytes, context, *, check_layout: bool = True) -> None:
     metadata = context["metadata"].data
     if metadata.get("layout_mode") == PRESERVE_MODE:
         source = context["book_dir"] / "source" / metadata["source_file"]
         validate_preserved_epub(content, source=source, expected_docs=len(__import__("workflow.epub_preserve", fromlist=["analyze"]).analyze(source)[0]))
     else:
         validate_epub_bytes(content, expected_unit_count=len(context["progress"].data["chapters"]))
+        if check_layout and context.get("layout") is not None:
+            validate_layout_package(content, context["layout"])
 
 
 def _stored_output_status(context, *, requested_artifact_path: str | None = None) -> dict[str, Any]:
@@ -351,7 +369,7 @@ def _stored_output_status(context, *, requested_artifact_path: str | None = None
     except StorageError as exc:
         return {"state": "invalid", "reason": str(exc)}
     try:
-        _validate_selected(stored_artifact.content, context)
+        _validate_selected(stored_artifact.content, context, check_layout=False)
     except (EpubOutputError, PreservedEpubError) as exc:
         return {"state": "invalid", "reason": str(exc), "artifact_path": manifest["artifact_path"]}
     status = resolve_output_status(
@@ -360,6 +378,13 @@ def _stored_output_status(context, *, requested_artifact_path: str | None = None
         current_fingerprint=context["fingerprint"],
         expected_unit_count=len(context["progress"].data["chapters"]),
     )
+    if status["state"] == "current" and context.get("layout") is not None:
+        try:
+            if manifest.get("layout") != context["layout"].identity:
+                raise EpubOutputError("output layout identity mismatch")
+            validate_layout_package(stored_artifact.content, context["layout"])
+        except EpubOutputError as exc:
+            return {"state": "invalid", "reason": str(exc), "artifact_path": manifest["artifact_path"]}
     if context["structural_errors"] and status["state"] == "current":
         return {
             "state": "invalid",
@@ -373,7 +398,8 @@ def epub_build_command(args: argparse.Namespace, root: Path) -> int:
     preview = bool(args.allow_unreviewed)
     output_name = _safe_output_name(args.slug, args.output)
     artifact_path = f"output/{output_name}"
-    context = _build_identity(root, args.slug, preview=preview, strict=True)
+    context = _build_identity(root, args.slug, preview=preview, strict=True,
+                              layout_manifest=getattr(args, "layout_manifest", None))
     existing = _stored_output_status(context, requested_artifact_path=artifact_path)
     if existing.get("state") == "current":
         print(f"Built EPUB unchanged: books/{args.slug}/{artifact_path}")
@@ -394,6 +420,7 @@ def epub_build_command(args: argparse.Namespace, root: Path) -> int:
                 author=metadata.get("author"), language=metadata["target_language"],
                 units=_unit_payloads(context), fingerprint=context["fingerprint"],
                 cover=_cover_payload(context),
+                **({"layout": context["layout"]} if context.get("layout") is not None else {}),
             )
         _validate_selected(artifact_bytes, context)
     except (EpubOutputError, PreservedEpubError) as exc:
@@ -416,6 +443,7 @@ def epub_build_command(args: argparse.Namespace, root: Path) -> int:
         unit_count=len(context["progress"].data["chapters"]),
         input_fingerprint=context["fingerprint"],
         repository_commit=_git_head(root),
+        **({"layout": context["layout"].identity} if context.get("layout") is not None else {}),
         state_revisions={
             "metadata": context["metadata"].version,
             "progress": context["progress"].version,
@@ -438,7 +466,8 @@ def epub_build_command(args: argparse.Namespace, root: Path) -> int:
 def build_status_command(args: argparse.Namespace, root: Path) -> int:
     preview = bool(args.allow_unreviewed)
     try:
-        context = _build_identity(root, args.slug, preview=preview, strict=False)
+        context = _build_identity(root, args.slug, preview=preview, strict=False,
+                                  layout_manifest=getattr(args, "layout_manifest", None))
         status = _stored_output_status(context)
     except EpubCliError as exc:
         status = {"state": "invalid", "reason": str(exc)}
@@ -487,9 +516,13 @@ def register_epub_commands(
         def dispatch(args: argparse.Namespace) -> int:
             if args.format == "epub":
                 return _adapt(lambda value: epub_build_command(value, root), error_factory)(args)
+            if getattr(args, "layout_manifest", None) is not None:
+                raise error_factory("--layout-manifest requires --format epub")
             return original(args)
 
         build.set_defaults(func=dispatch)
+
+    build.add_argument("--layout-manifest", help="Explicit PDF/Markdown layout JSON path relative to book")
 
     if "build-status" not in subparsers.choices:
         status = subparsers.add_parser(
@@ -503,6 +536,7 @@ def register_epub_commands(
             action="store_true",
             help="Resolve preview EPUB identity instead of final reviewed identity.",
         )
+        status.add_argument("--layout-manifest", help="Same explicit layout JSON as build")
         status.add_argument("--json", action="store_true", help="Emit deterministic JSON.")
         status.set_defaults(
             func=_adapt(lambda args: build_status_command(args, root), error_factory)

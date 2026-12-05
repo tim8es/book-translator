@@ -257,7 +257,8 @@ def validate_output_manifest(manifest: Mapping[str, Any]) -> dict[str, Any]:
 
     if not isinstance(manifest, Mapping):
         raise EpubOutputError("output manifest must be an object")
-    if set(manifest) != _MANIFEST_KEYS:
+    allowed = _MANIFEST_KEYS | ({"layout"} if "layout" in manifest else set())
+    if set(manifest) != allowed:
         missing = sorted(_MANIFEST_KEYS - set(manifest))
         extra = sorted(set(manifest) - _MANIFEST_KEYS)
         raise EpubOutputError(f"output manifest fields mismatch: missing={missing} extra={extra}")
@@ -295,6 +296,9 @@ def validate_output_manifest(manifest: Mapping[str, Any]) -> dict[str, Any]:
         raise EpubOutputError("output manifest state_revisions must contain metadata, progress and review_ledger")
     for key in sorted(_STATE_REVISION_KEYS):
         _nonempty_string(revisions.get(key), f"output manifest state_revisions.{key}")
+    if "layout" in manifest:
+        from .epub_layout import validate_identity
+        validate_identity(manifest["layout"])
     return copy.deepcopy(dict(manifest))
 
 
@@ -308,6 +312,7 @@ def build_output_manifest(
     input_fingerprint: str,
     repository_commit: str | None,
     state_revisions: Mapping[str, str],
+    layout: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     manifest = {
         "schema_version": 1,
@@ -322,6 +327,8 @@ def build_output_manifest(
         "repository_commit": repository_commit,
         "state_revisions": dict(state_revisions),
     }
+    if layout is not None:
+        manifest["layout"] = dict(layout)
     return validate_output_manifest(manifest)
 
 
@@ -407,7 +414,8 @@ def _paragraph(lines: list[str]) -> str:
 
 
 def render_markdown_xhtml(title: str, markdown: str, *, language: str,
-                          defer_fragment_validation: bool = False) -> bytes:
+                          defer_fragment_validation: bool = False,
+                          unit_layout=None) -> bytes:
     """Render a deterministic, escaped Markdown subset into EPUB-safe XHTML."""
 
     title = _nonempty_string(title, "chapter title")
@@ -424,9 +432,21 @@ def render_markdown_xhtml(title: str, markdown: str, *, language: str,
     lines = normalized.split("\n")
     body: list[str] = []
     index = 0
+    substitutions = {}
+    if unit_layout is not None:
+        from .epub_layout import scene_marker_positions
+        positions = scene_marker_positions(markdown)
+        if len(positions) != unit_layout.scene_count or not set(unit_layout.scenes) <= set(positions.values()):
+            raise EpubOutputError("layout scene count or placement differs from rendered Markdown")
+        substitutions = {line: unit_layout.scenes[ordinal] for line, ordinal in positions.items()
+                         if ordinal in unit_layout.scenes}
     while index < len(lines):
         line = lines[index]
         if not line.strip():
+            index += 1
+            continue
+        if index in substitutions:
+            body.append(substitutions.pop(index))
             index += 1
             continue
         if line.strip() == "<!-- bt-scene-break -->":
@@ -500,6 +520,7 @@ def render_markdown_xhtml(title: str, markdown: str, *, language: str,
             candidate = lines[index]
             if (
                 candidate.strip().startswith("```")
+                or index in substitutions
                 or candidate.strip() == "<!-- bt-scene-break -->"
                 or _HEADING_RE.match(candidate)
                 or candidate.startswith("- ")
@@ -513,6 +534,10 @@ def render_markdown_xhtml(title: str, markdown: str, *, language: str,
 
     if not body:
         raise EpubOutputError("chapter markdown rendered no body content")
+    if unit_layout is not None:
+        if substitutions:
+            raise EpubOutputError("layout scene placement was not rendered")
+        body = list(unit_layout.leading) + body
     escaped_title = html_escape(title)
     escaped_language = html_escape(language, quote=True)
     document = (
@@ -574,6 +599,7 @@ def build_epub_bytes(
     units: Sequence[Mapping[str, Any]],
     fingerprint: str,
     cover: Mapping[str, Any] | None = None,
+    layout=None,
 ) -> bytes:
     """Build deterministic EPUB 3 bytes from ordered translated units."""
 
@@ -589,6 +615,7 @@ def build_epub_bytes(
 
     chapter_files: list[tuple[str, str, bytes]] = []
     seen_numbers: set[int] = set()
+    layout_files = {}
     for unit in units:
         if not isinstance(unit, Mapping):
             raise EpubOutputError("EPUB unit must be an object")
@@ -602,9 +629,19 @@ def build_epub_bytes(
         if not isinstance(markdown, str):
             raise EpubOutputError(f"unit {number} markdown must be text")
         filename = f"{number:03d}-{slug}.xhtml"
+        unit_layout = None
+        if layout is not None:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", filename):
+                raise EpubOutputError("unsafe layout unit filename")
+            uid = unit_id_for_chapter(unit)
+            if uid not in layout.units or uid in layout_files or markdown != layout.units[uid].markdown:
+                raise EpubOutputError("layout unit identity or Markdown changed")
+            unit_layout = layout.units[uid]
+            layout_files[uid] = filename
         chapter_files.append(
             (filename, unit_title, render_markdown_xhtml(unit_title, markdown, language=language,
-                                                         defer_fragment_validation=True))
+                                                         defer_fragment_validation=True,
+                                                         unit_layout=unit_layout))
         )
 
     # Standalone HTML may split one original document into several EPUB
@@ -614,6 +651,24 @@ def build_epub_bytes(
     for filename, _, content in chapter_files:
         for fragment in re.findall(rb'<span id="([A-Za-z_][A-Za-z0-9_.:-]*)"></span>', content):
             anchor_files.setdefault(fragment.decode("ascii"), []).append(filename)
+    if layout is not None:
+        if list(layout_files) != list(layout.units):
+            raise EpubOutputError("layout unit order differs from build order")
+        linked = {fragment.decode("ascii") for _, _, content in chapter_files
+                  for fragment in re.findall(rb'(?<=<a )href="#(bt-unit-[A-Za-z0-9_.:-]+)"', content)}
+        if linked != set(layout.targets):
+            raise EpubOutputError("stable links differ from declared targets")
+        for fragment, candidates in anchor_files.items():
+            if fragment.startswith("bt-unit-") and (
+                    fragment not in layout.targets or candidates != [layout_files[layout.targets[fragment]]]):
+                raise EpubOutputError("invalid or duplicate stable anchor")
+        for fragment, uid in layout.targets.items():
+            if fragment not in anchor_files:
+                filename = layout_files[uid]
+                anchor_files[fragment] = [filename]
+                anchor = ('<span id="' + fragment + '"></span>\n').encode("ascii")
+                chapter_files = [(f, t, c.replace(b"<body>\n", b"<body>\n" + anchor, 1)
+                                  if f == filename else c) for f, t, c in chapter_files]
     resolved_files = []
     for filename, unit_title, content in chapter_files:
         def resolve_fragment(match):
@@ -662,7 +717,20 @@ def build_epub_bytes(
             f'media-type="{html_escape(cover_media, quote=True)}" properties="cover-image"/>'
         )
 
+    if layout is not None:
+        if layout.cover is not None and cover_data != (layout.cover.name, "image/jpeg", layout.cover.content):
+            raise EpubOutputError("layout cover differs from existing cover")
+        for aid, asset in layout.assets.items():
+            if asset is not layout.cover:
+                manifest_items.append(f'<item id="layout-{aid}" href="images/{asset.name}" media-type="image/jpeg"/>')
+
     creator = f"    <dc:creator>{escaped_author}</dc:creator>\n" if author and author.strip() else ""
+    modified_meta = ""
+    if layout is not None:
+        from .epub_layout import validate_identity
+        validate_identity(layout.identity)
+        modified = html_escape(layout.identity["modified"])
+        modified_meta = f'    <meta property="dcterms:modified">{modified}</meta>\n'
     opf = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">\n'
@@ -671,6 +739,7 @@ def build_epub_bytes(
         f'    <dc:title>{escaped_title}</dc:title>\n'
         f"{creator}"
         f'    <dc:language>{escaped_language}</dc:language>\n'
+        f"{modified_meta}"
         '  </metadata>\n'
         '  <manifest>\n    '
         + "\n    ".join(manifest_items)
@@ -707,6 +776,11 @@ def build_epub_bytes(
         "pre { white-space: pre-wrap; }\n"
     ).encode("utf-8")
 
+    if layout is not None:
+        css += (b"img.bt-cover, img.bt-title { display: block; max-width: 100%; height: auto; margin: 1em auto; }\n"
+                b".bt-scene { text-align: center; margin: 1em 0; }\n"
+                b"img.bt-scene-divider { max-width: 30%; height: auto; }\n")
+
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as zf:
         _write_zip(zf, "mimetype", MIMETYPE)
@@ -719,6 +793,10 @@ def build_epub_bytes(
         if cover_data is not None:
             cover_name, _, cover_bytes = cover_data
             _write_zip(zf, f"EPUB/images/{cover_name}", cover_bytes)
+        if layout is not None:
+            for asset in layout.assets.values():
+                if asset is not layout.cover:
+                    _write_zip(zf, f"EPUB/images/{asset.name}", asset.content)
     content = output.getvalue()
     validate_epub_bytes(content, expected_unit_count=len(chapter_files))
     return content
