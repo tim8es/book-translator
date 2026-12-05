@@ -65,6 +65,44 @@ class PreserveTests(unittest.TestCase):
     def extracted(self):
         return ep.extract(self.source, Chapter)
 
+    def test_import_and_restore_store_the_exact_epub_coverage_bytes(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest.mock import patch
+
+        import book
+        import corpus
+
+        original = self.source.read_bytes()
+        chapters = self.extracted()
+        self.assertTrue(chapters)
+        self.assertTrue(any("\n" in chapter.content for chapter in chapters))
+        root = Path(self.temp.name) / "isolated-workspace"
+        root.mkdir()
+        slug = "epub-coverage-bytes"
+        with patch.object(book, "REPO_ROOT", root), redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                book.main(["extract", str(self.source), "--slug", slug, "--target-language", "ru"]),
+                0,
+            )
+            book_dir = root / "books" / slug
+            progress = json.loads((book_dir / "progress.json").read_text(encoding="utf-8"))
+            artifacts = [book_dir / chapter["source_path"] for chapter in progress["chapters"]]
+            expected = [chapter.content.encode("utf-8") for chapter in chapters]
+            self.assertEqual([path.read_bytes() for path in artifacts], expected)
+            self.assertEqual(book.main(["validate", slug]), 0)
+            self.assertEqual(corpus.main(["verify", slug]), 0)
+
+            artifacts[0].write_bytes(expected[0] + b"substantive test change\n")
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertNotEqual(book.main(["validate", slug]), 0)
+            self.assertIn("hash mismatch", errors.getvalue())
+            self.assertEqual(corpus.main(["restore", slug, str(self.source)]), 0)
+            self.assertEqual([path.read_bytes() for path in artifacts], expected)
+            self.assertEqual(book.main(["validate", slug]), 0)
+            self.assertEqual(corpus.main(["verify", slug]), 0)
+            self.assertEqual(self.source.read_bytes(), original)
+            self.assertEqual((book_dir / "source" / self.source.name).read_bytes(), original)
+
     def replace_xhtml(self, member: str, old: bytes, new: bytes) -> None:
         """Modify only a synthetic fixture member; preserve other ZIP resources."""
         with zipfile.ZipFile(self.source) as z:
@@ -240,7 +278,7 @@ class PreserveTests(unittest.TestCase):
         progress = {'chapters': []}
         for number, chapter in enumerate(chapters, 1):
             rel = f'extracted/chapter-{number:06d}.md'
-            (book_dir / rel).write_text(chapter.content, encoding='utf-8')
+            (book_dir / rel).write_bytes(chapter.content.encode('utf-8'))
             progress['chapters'].append({'number': number, 'source_path': rel})
         metadata = {'source_format': 'epub', 'layout_mode': ep.MODE,
                     'source': {'sha256': report['source_sha256'],
@@ -326,7 +364,7 @@ class PreserveTests(unittest.TestCase):
         progress = {'chapters': []}
         for number, chapter in enumerate(chapters, 1):
             rel = f'extracted/chapter-{number:06d}.md'
-            (book_dir / rel).write_text(chapter.content, encoding='utf-8')
+            (book_dir / rel).write_bytes(chapter.content.encode('utf-8'))
             progress['chapters'].append({'number': number, 'source_path': rel})
         metadata = {
             'source_format': 'epub',

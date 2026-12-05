@@ -495,7 +495,11 @@ def restore_command(args: argparse.Namespace) -> int:
             relative_inside_extracted = Path(*rel.parts[1:])
             staged_path = staged_extracted / relative_inside_extracted
             staged_path.parent.mkdir(parents=True, exist_ok=True)
-            staged_path.write_text(chapter.content, encoding="utf-8")
+            if source_format == "epub":
+                # Restore exactly the bytes sealed by EPUB coverage during import.
+                staged_path.write_bytes(chapter.content.encode("utf-8"))
+            else:
+                staged_path.write_text(chapter.content, encoding="utf-8")
             artifact_sha = sha256_path(staged_path)
             recorded = recorded_hashes.get(rel.as_posix())
             if recorded and artifact_sha != recorded:

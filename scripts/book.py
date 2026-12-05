@@ -640,7 +640,11 @@ def extract_command(args: argparse.Namespace) -> int:
         filename = f"{number:03d}-{chapter_slug}.md"
         source_rel = Path("extracted") / filename
         translation_rel = Path("translated") / filename
-        (book_dir / source_rel).write_text(chapter.content, encoding="utf-8")
+        if source_format == "epub":
+            # Coverage hashes the UTF-8 bytes before any platform newline conversion.
+            (book_dir / source_rel).write_bytes(chapter.content.encode("utf-8"))
+        else:
+            (book_dir / source_rel).write_text(chapter.content, encoding="utf-8")
         chapter_records.append(
             {
                 "unit_id": canonical_unit_id(number),
