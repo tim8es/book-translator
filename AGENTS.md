@@ -75,8 +75,8 @@ Do not ask the user to choose internal worker topology, directories, slugs, help
 ## Privacy, copyright, and repository hygiene
 
 - The canonical workflow repository is not a book-distribution repository.
-- Do not publish copyrighted source books or private translations merely because a repository or tool can publish them.
-- Prefer private working state when source material or translations should remain private.
+- Use the user's designated book-state repository for authorized source files, extracted text, translations, review evidence, and output artifacts under the selected book workspace. A book-state repository may be public or private; public visibility alone is not a workflow blocker.
+- When the destination and public visibility have been explicitly accepted by the user, do not require repeated confirmation for routine authorized book-state writes. Authorization to use a destination is not proof of publication rights for every source: respect applicable copyright, confidentiality, and material-specific restrictions.
 - Never copy another user's or example book contents into a new workspace.
 - Never commit credentials, API keys, tokens, or unrelated secrets.
 

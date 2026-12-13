@@ -260,7 +260,7 @@ The literary goal is fidelity rather than rewriting: meaning, ambiguity, tone, v
 
 For copyrighted, unpublished, confidential, or otherwise private books, use a **private GitHub repository** or a **local private workspace** unless you have the right and intention to publish the material.
 
-The canonical Book Translator repository contains the workflow, not bundled real books. Your real source books belong in your chosen private working environment.
+The canonical Book Translator repository contains the workflow, not bundled real books. Your real source books and translations belong in your designated book-state workspace, which may be public or private when you have the necessary rights and intend that visibility. Once the destination and visibility are explicitly accepted, public visibility alone does not block routine authorized writes.
 
 A temporary web-AI upload or workspace is subject to the capabilities and data handling of that product; Book Translator itself does not create a separate storage/privacy guarantee on top of the host environment.
 
