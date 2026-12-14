@@ -65,6 +65,26 @@ def canonical_external_href(href: str) -> str | None:
     return candidate if SAFE_HREF_RE.fullmatch(candidate) else None
 
 
+def standalone_image_reference(attrs: dict) -> tuple[str, str] | None:
+    """Preserve remote image destinations as inert links, not remote resources."""
+    if set(attrs) - {"src", "alt", "width", "height", "align", "title"}:
+        raise SourceCoverageError("unsupported standalone HTML image attributes")
+    src = attrs.get("src") or ""
+    alt = (attrs.get("alt") or "").strip()
+    title = (attrs.get("title") or "").strip()
+    if title and title != alt:
+        raise SourceCoverageError("standalone HTML image title requires explicit handling")
+    if not src and not alt and not title:
+        return None
+    href = canonical_external_href(src) if src.startswith(("https://", "http://")) else None
+    if not href or not re.match(r"https?://[^/\s?#]+", href):
+        raise SourceCoverageError("standalone HTML image requires a safe external URL")
+    label = re.sub(r"\s+", " ", alt) or "Image"
+    if any(c in label for c in "[]*\x60~" + chr(92)):
+        raise SourceCoverageError("unsupported standalone HTML image alternative text markup")
+    return label, href
+
+
 def _canonical_href(href: str, document_path: str) -> str:
     external = canonical_external_href(href)
     if external is not None:
@@ -217,7 +237,7 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
             self.body_count = 0
             self.parts = []
             self.links = []
-            self.allowed = ALLOWED_BODY | {"nav", "s"}
+            self.allowed = ALLOWED_BODY | {"nav", "s", "img"}
 
         def handle_starttag(self, tag, attrs):
             if tag == "body":
@@ -228,6 +248,13 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
             if tag not in self.allowed:
                 raise SourceCoverageError(f"{path}: unsupported standalone HTML element <{tag}>")
             attributes = dict(attrs)
+            if tag == "img":
+                reference = standalone_image_reference(attributes)
+                if reference is not None:
+                    label, href = reference
+                    self.parts.append(label)
+                    self.links.append(href)
+                return
             if "hidden" in attributes or "src" in attributes:
                 raise SourceCoverageError(f"{path}: unsupported hidden or embedded HTML content")
             style = (attributes.get("style") or "").lower()

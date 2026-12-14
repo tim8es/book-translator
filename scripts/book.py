@@ -41,7 +41,8 @@ from workflow.reviews import REVIEW_EVIDENCE_VERSION
 from workflow.schemas import SCHEMA_VERSION
 from workflow.source_updates import historical_extracted_paths
 from workflow.source_coverage import (COVERAGE_PATH, SourceCoverageError, audit_epub,
-                                      canonical_external_href, audit_standalone_html)
+                                      canonical_external_href, audit_standalone_html,
+                                      standalone_image_reference)
 from workflow.epub_preserve import (needs_preserved_xhtml, extract as preserve_extract,
     audit as preserve_audit, PreservedEpubError, MODE as PRESERVE_MODE)
 
@@ -77,6 +78,7 @@ class BlockHTMLParser(HTMLParser):
     def __init__(self, *, skip_navigation: bool = True, document_path: str | None = None,
                  standalone_strike: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self._standalone_html = standalone_strike
         self._inline_markers = self.INLINE_MARKERS | ({"s": "~~"} if standalone_strike else {})
         self._literal_markers = ("*", "`", "[", "]", chr(92)) + (("~",) if standalone_strike else ())
         self._skip_tags = self.SKIP_TAGS | ({"nav"} if skip_navigation else set())
@@ -94,6 +96,17 @@ class BlockHTMLParser(HTMLParser):
             self._skip_depth += 1
             return
         if self._skip_depth:
+            return
+        if tag == "img" and self._standalone_html:
+            if len(dict(attrs)) != len(attrs) or self._inline_stack:
+                raise BookError("ambiguous standalone HTML image markup")
+            try:
+                reference = standalone_image_reference(dict(attrs))
+            except SourceCoverageError as exc:
+                raise BookError(str(exc)) from exc
+            if reference is not None:
+                label, href = reference
+                self._parts.append(f"[{label}]({href})")
             return
         if tag in self.UNSUPPORTED_SEMANTICS:
             raise BookError(f"Unsupported semantic HTML element <{tag}>; extraction would lose structure")

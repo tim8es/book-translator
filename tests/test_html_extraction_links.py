@@ -65,6 +65,23 @@ class HtmlExtractionLinksTests(unittest.TestCase):
         with self.assertRaises(BookError):
             self.extract(FIXTURE.replace("Second passage.", "Second passage.<iframe></iframe>"))
 
+    def test_standalone_external_image_references_roundtrip(self):
+        text = FIXTURE.replace("Second passage.", 'Second passage.<img alt=""><img src="https://example.org/art.jpg" alt="Painting"><img src="https://example.org/catalog" alt=""><img alt="">')
+        chapters = self.extract(text)
+        self.assertIn("[Painting](https://example.org/art.jpg)[Image](https://example.org/catalog)", chapters[2].content)
+        xml = render_markdown_xhtml(chapters[2].title, chapters[2].content, language="en").decode()
+        self.assertIn('<a href="https://example.org/art.jpg">Painting</a>', xml)
+        self.assertIn('<a href="https://example.org/catalog">Image</a>', xml)
+        self.assertNotIn("<img", xml)
+        chapters[2] = Chapter(chapters[2].title, chapters[2].content.replace("https://example.org/art.jpg", "https://example.org/other.jpg"))
+        with self.assertRaises(SourceCoverageError):
+            audit_standalone_html(text, "source.html", chapters)
+
+    def test_standalone_image_rejects_unhandled_assets(self):
+        for image in ('<img src="local.png" alt="Art">', '<img src="data:image/png;base64,AAAA">', '<img alt="Lost art">', '<img src="https://example.org/a.png" onload="bad()">'):
+            with self.subTest(image=image), self.assertRaises(BookError):
+                self.extract(FIXTURE.replace("Second passage.", image))
+
     def test_missing_anchor_fails_closed(self):
         with self.assertRaises(BookError):
             self.extract(FIXTURE.replace('id="endnotes"', 'id="other"'))
