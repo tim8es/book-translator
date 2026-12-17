@@ -80,8 +80,11 @@ class BlockHTMLParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._standalone_html = standalone_strike
         self._inline_markers = self.INLINE_MARKERS | ({"s": "~~"} if standalone_strike else {})
-        self._literal_markers = ("*", "`", "[", "]", chr(92)) + (("~", "^") if standalone_strike else ())
+        self._literal_markers = ("*", "`", "[", "]", chr(92)) + (("~", "^", "+") if standalone_strike else ())
         self._ordinal_sup: list[str] | None = None
+        self._underline: list[str] | None = None
+        self._ordered_list: int | None = None
+        self._ordered_item = False
         self._skip_tags = self.SKIP_TAGS | ({"nav"} if skip_navigation else set())
         self._document_name = Path(document_path).name if document_path else None
         self._local_targets: set[str] = set()
@@ -95,10 +98,35 @@ class BlockHTMLParser(HTMLParser):
         tag = tag.lower()
         if self._ordinal_sup is not None:
             raise BookError("Nested markup in standalone HTML ordinal superscript")
+        if self._underline is not None:
+            raise BookError("Nested markup in standalone HTML underline")
         if tag in self._skip_tags:
             self._skip_depth += 1
             return
         if self._skip_depth:
+            return
+        if self._standalone_html and tag == "ol":
+            if attrs or self._ordered_list is not None:
+                raise BookError("Nested or attributed standalone HTML ordered list")
+            self._flush()
+            self._ordered_list = 0
+            return
+        if self._ordered_list is not None:
+            if tag == "li":
+                if self._ordered_item or attrs:
+                    raise BookError("Nested or attributed standalone HTML ordered item")
+                self._flush()
+                self._ordered_list += 1
+                self._ordered_item = True
+                self._tag = "ordered-li"
+                return
+            if (not self._ordered_item or tag in self.BLOCK_TAGS
+                    or tag in self.HEADING_TAGS or tag in {"ul", "hr", "br"}):
+                raise BookError("Unsupported nested structure in standalone HTML ordered list")
+        if tag == "u" and self._standalone_html:
+            if attrs or any(name == "code" for name, _ in self._inline_stack):
+                raise BookError("Unsupported attributes or code in standalone HTML underline")
+            self._underline = []
             return
         if tag == "sup" and self._standalone_html:
             if attrs or any(name == "code" for name, _ in self._inline_stack):
@@ -173,6 +201,26 @@ class BlockHTMLParser(HTMLParser):
             return
         if tag == "sup" and self._standalone_html:
             raise BookError("Unbalanced standalone HTML ordinal superscript")
+        if self._underline is not None:
+            value = "".join(self._underline)
+            if tag != "u" or not value or value != value.strip() or "\n" in value or "\r" in value:
+                raise BookError("Only plain nonempty single-line standalone HTML underline is supported")
+            self._parts.append("++" + "".join(chr(92) + c if c in self._literal_markers else c for c in value) + "++")
+            self._underline = None
+            return
+        if tag == "u" and self._standalone_html:
+            raise BookError("Unbalanced standalone HTML underline")
+        if self._standalone_html and tag == "li" and self._ordered_list is not None:
+            if not self._ordered_item or not self._parts:
+                raise BookError("Unbalanced or empty standalone HTML ordered item")
+            self._flush()
+            self._ordered_item = False
+            return
+        if self._standalone_html and tag == "ol":
+            if self._ordered_list is None or self._ordered_item or not self._ordered_list:
+                raise BookError("Unbalanced or empty standalone HTML ordered list")
+            self._ordered_list = None
+            return
         if tag == "a":
             if not self._inline_stack or self._inline_stack[-1][0] != "a":
                 raise BookError("Unbalanced HTML anchor")
@@ -193,6 +241,13 @@ class BlockHTMLParser(HTMLParser):
             if self._ordinal_sup is not None:
                 self._ordinal_sup.append(data)
                 return
+            if self._underline is not None:
+                self._underline.append(data)
+                return
+            if self._ordered_list is not None and not self._ordered_item:
+                if data.strip():
+                    raise BookError("Text outside standalone HTML ordered item")
+                return
             # Literal Markdown markers in source prose are not formatting.
             # Escape them without changing the handling of generated markers.
             self._parts.append("".join(chr(92) + c if c in self._literal_markers else c for c in data))
@@ -201,6 +256,8 @@ class BlockHTMLParser(HTMLParser):
         super().close()
         if self._ordinal_sup is not None:
             raise BookError("Unclosed standalone HTML ordinal superscript")
+        if self._underline is not None or self._ordered_list is not None:
+            raise BookError("Unclosed standalone HTML underline or ordered list")
         self._flush()
 
     def _flush(self) -> None:
@@ -211,7 +268,11 @@ class BlockHTMLParser(HTMLParser):
             return
         text = re.sub(r"[ \t\r\f\v]+", " ", "".join(self._parts))
         text = re.sub(r"\n\s*\n+", "\n", text).strip()
-        if text:
+        if self._tag == "ordered-li":
+            if not text:
+                raise BookError("Empty standalone HTML ordered item")
+            self.blocks.append(("ordered-li", f"{self._ordered_list}. {text}"))
+        elif text:
             self.blocks.append((self._tag or "text", text))
         self._parts = []
         self._tag = None
@@ -279,13 +340,20 @@ def html_blocks(
 
 def blocks_to_markdown(blocks: Iterable[tuple[str, str]]) -> str:
     lines: list[str] = []
+    previous_tag = None
     for tag, text in blocks:
-        if tag in BlockHTMLParser.HEADING_TAGS:
+        if tag == "ordered-li":
+            if previous_tag == "ordered-li" and not text.startswith("1. "):
+                lines[-1] += "\n" + text
+            else:
+                lines.append(text)
+        elif tag in BlockHTMLParser.HEADING_TAGS:
             lines.append(f"{'#' * int(tag[1])} {text}")
         elif tag == "li":
             lines.append(f"- {text}")
         else:
             lines.append(text)
+        previous_tag = tag
     return "\n\n".join(lines).strip() + "\n"
 
 
