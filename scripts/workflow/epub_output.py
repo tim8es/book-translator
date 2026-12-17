@@ -10,7 +10,7 @@ import re
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from html import escape as html_escape
-from .markdown_integrity import STRIKE_PATTERN, TranslationMarkupError, reject_raw_html
+from .markdown_integrity import STRIKE_PATTERN, ORDINAL_SUP_PATTERN, UNDERLINE_PATTERN, TranslationMarkupError, reject_raw_html
 from pathlib import PurePosixPath
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -367,7 +367,7 @@ def resolve_output_status(
 
 _INLINE_MARKUP = re.compile(
     r"(?<!\\)\[[^\[\]\n]+\]\((?:(?:https?://|mailto:)[^\s()\[\]]+|#[A-Za-z_][A-Za-z0-9_.:-]*)\)|"
-    r"(?<!\\)`[^`\n]+(?<!\\)`|" + STRIKE_PATTERN + "|"
+    r"(?<!\\)`[^`\n]+(?<!\\)`|" + STRIKE_PATTERN + "|" + ORDINAL_SUP_PATTERN + "|" + UNDERLINE_PATTERN + "|"
     r"(?<!\\)\*\*.+?(?<!\\)\*\*(?!\*)|"
     r"(?<!\\)\*[^*\n]+?(?<!\\)\*"
 )
@@ -376,7 +376,7 @@ _LOCAL_ANCHOR = re.compile(r"<!-- bt-anchor:([A-Za-z_][A-Za-z0-9_.:-]*) -->\Z")
 
 
 def _escaped_plain(text: str) -> str:
-    for marker in ("*", chr(96), "[", "]", "~", chr(92)):
+    for marker in ("*", chr(96), "[", "]", "~", "^", "+", chr(92)):
         text = text.replace(chr(92) + marker, marker)
     return html_escape(text)
 
@@ -395,6 +395,10 @@ def _render_inline(text: str) -> str:
             output.append(
                 f'<a href="{html_escape(href, quote=True)}">{_render_inline(label)}</a>'
             )
+        elif value.startswith("++") and value.endswith("++"):
+            output.append(f"<u>{_render_inline(value[2:-2])}</u>")
+        elif value.startswith("^") and value.endswith("^"):
+            output.append(f"<sup>{html_escape(value[1:-1])}</sup>")
         elif value.startswith("~~") and value.endswith("~~"):
             output.append(f"<s>{_render_inline(value[2:-2])}</s>")
         elif value.startswith("**") and value.endswith("**"):
