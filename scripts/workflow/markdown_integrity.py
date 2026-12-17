@@ -17,6 +17,10 @@ STRIKE_PATTERN = r"(?<![\\~])~~(?=\S)(?:\\[^\n]|[^\\~\n]|~(?!~))+?(?<!\s)(?<!\\)
 ORDINAL_SUP_PATTERN = r"(?<![\\^])\^(?:st|nd|rd|th)\^(?!\^)"
 
 
+# Bounded underline extension; escaped plus signs are literal prose.
+UNDERLINE_PATTERN = r"(?<![\\+])\+\+(?=\S)(?:\\[^\n]|[^\\+\n]|\+(?!\+))+?(?<!\s)(?<!\\)\+\+(?!\+)"
+
+
 class TranslationMarkupError(ValueError):
     """Unrenderable markup in a translated chapter."""
 
