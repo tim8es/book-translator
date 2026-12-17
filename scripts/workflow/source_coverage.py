@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
-from .markdown_integrity import STRIKE_PATTERN, ORDINAL_SUP_PATTERN
+from .markdown_integrity import STRIKE_PATTERN, ORDINAL_SUP_PATTERN, UNDERLINE_PATTERN
 
 COVERAGE_PATH = "source-coverage.json"
 VALIDATOR = "epub-xhtml-text-v1"
@@ -198,7 +198,8 @@ def _prose_from_markdown(text: str, *, standalone: bool = False) -> str:
     if standalone:
         text = re.sub(STRIKE_PATTERN, lambda m: "\uf8f1" + m.group()[2:-2] + "\uf8f2", text)
         text = re.sub(ORDINAL_SUP_PATTERN, lambda m: "\uf8f3" + m.group()[1:-1] + "\uf8f4", text)
-    markers = ("*", chr(96), "[", "]", chr(92)) + (("~", "^") if standalone else ())
+        text = re.sub(UNDERLINE_PATTERN, lambda m: "\uf8f5" + m.group()[2:-2] + "\uf8f6", text)
+    markers = ("*", chr(96), "[", "]", chr(92)) + (("~", "^", "+") if standalone else ())
     protected = {chr(92) + char: chr(0xE000 + index)
                  for index, char in enumerate(markers)}
     for escaped, sentinel in protected.items():
@@ -238,8 +239,11 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
             self.body_count = 0
             self.parts = []
             self.links = []
-            self.allowed = ALLOWED_BODY | {"nav", "s", "img", "sup"}
+            self.allowed = ALLOWED_BODY | {"nav", "s", "img", "sup", "u", "ol"}
             self.ordinal_sup = None
+            self.underline = None
+            self.ordered_list = None
+            self.ordered_item = False
 
         def handle_starttag(self, tag, attrs):
             if tag == "body":
@@ -247,10 +251,32 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
                 self.in_body = True
             if not self.in_body:
                 return
-            if self.ordinal_sup is not None:
-                raise SourceCoverageError(f"{path}: nested ordinal superscript markup")
+            if self.ordinal_sup is not None or self.underline is not None:
+                raise SourceCoverageError(f"{path}: nested superscript or underline markup")
             if tag not in self.allowed:
                 raise SourceCoverageError(f"{path}: unsupported standalone HTML element <{tag}>")
+            if tag == "ol":
+                if attrs or self.ordered_list is not None:
+                    raise SourceCoverageError(f"{path}: unsupported ordered list nesting or attributes")
+                self.ordered_list = 0
+                self.parts.append(" ")
+                return
+            if self.ordered_list is not None:
+                if tag == "li":
+                    if attrs or self.ordered_item:
+                        raise SourceCoverageError(f"{path}: unsupported ordered item nesting or attributes")
+                    self.ordered_list += 1
+                    self.ordered_item = True
+                    self.parts.append(f" {self.ordered_list}. ")
+                    return
+                if (not self.ordered_item or tag in BLOCKS
+                        or tag in {"ul", "br", "hr"}):
+                    raise SourceCoverageError(f"{path}: unsupported ordered list structure")
+            if tag == "u":
+                if attrs:
+                    raise SourceCoverageError(f"{path}: unsupported underline attributes")
+                self.underline = []
+                return
             if tag == "sup":
                 if attrs:
                     raise SourceCoverageError(f"{path}: unsupported ordinal superscript attributes")
@@ -288,6 +314,27 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
                 return
             if self.in_body and tag == "sup":
                 raise SourceCoverageError(f"{path}: unbalanced ordinal superscript")
+            if self.in_body and self.underline is not None:
+                value = "".join(self.underline)
+                if tag != "u" or not value or value != value.strip() or "\n" in value or "\r" in value:
+                    raise SourceCoverageError(f"{path}: unsupported underline")
+                self.parts.append("\uf8f5" + value + "\uf8f6")
+                self.underline = None
+                return
+            if self.in_body and tag == "u":
+                raise SourceCoverageError(f"{path}: unbalanced underline")
+            if self.in_body and tag == "li" and self.ordered_list is not None:
+                if not self.ordered_item:
+                    raise SourceCoverageError(f"{path}: unbalanced ordered item")
+                self.ordered_item = False
+                self.parts.append(" ")
+                return
+            if self.in_body and tag == "ol":
+                if self.ordered_list is None or self.ordered_item or not self.ordered_list:
+                    raise SourceCoverageError(f"{path}: unbalanced ordered list")
+                self.ordered_list = None
+                self.parts.append(" ")
+                return
             if self.in_body and tag == "s":
                 self.parts.append("\uf8f2")
             if self.in_body and tag in BLOCKS:
@@ -299,13 +346,19 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
             if self.in_body:
                 if self.ordinal_sup is not None:
                     self.ordinal_sup.append(data)
+                elif self.underline is not None:
+                    self.underline.append(data)
+                elif self.ordered_list is not None and not self.ordered_item:
+                    if data.strip():
+                        raise SourceCoverageError(f"{path}: text outside ordered item")
                 else:
                     self.parts.append(data)
 
     inventory = Inventory()
     inventory.feed(text)
     inventory.close()
-    if inventory.body_count != 1 or inventory.in_body or inventory.ordinal_sup is not None:
+    if (inventory.body_count != 1 or inventory.in_body or inventory.ordinal_sup is not None
+            or inventory.underline is not None or inventory.ordered_list is not None):
         raise SourceCoverageError(f"{path}: expected exactly one complete HTML body")
     expected = _tokens("".join(inventory.parts))
     actual = _from_markdown(chapters, standalone=True)
