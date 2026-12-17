@@ -80,7 +80,8 @@ class BlockHTMLParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._standalone_html = standalone_strike
         self._inline_markers = self.INLINE_MARKERS | ({"s": "~~"} if standalone_strike else {})
-        self._literal_markers = ("*", "`", "[", "]", chr(92)) + (("~",) if standalone_strike else ())
+        self._literal_markers = ("*", "`", "[", "]", chr(92)) + (("~", "^") if standalone_strike else ())
+        self._ordinal_sup: list[str] | None = None
         self._skip_tags = self.SKIP_TAGS | ({"nav"} if skip_navigation else set())
         self._document_name = Path(document_path).name if document_path else None
         self._local_targets: set[str] = set()
@@ -92,10 +93,17 @@ class BlockHTMLParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs) -> None:
         tag = tag.lower()
+        if self._ordinal_sup is not None:
+            raise BookError("Nested markup in standalone HTML ordinal superscript")
         if tag in self._skip_tags:
             self._skip_depth += 1
             return
         if self._skip_depth:
+            return
+        if tag == "sup" and self._standalone_html:
+            if attrs or any(name == "code" for name, _ in self._inline_stack):
+                raise BookError("Unsupported attributes or code in standalone HTML ordinal superscript")
+            self._ordinal_sup = []
             return
         if tag == "img" and self._standalone_html:
             if len(dict(attrs)) != len(attrs) or self._inline_stack:
@@ -156,6 +164,15 @@ class BlockHTMLParser(HTMLParser):
             return
         if self._skip_depth:
             return
+        if self._ordinal_sup is not None:
+            suffix = "".join(self._ordinal_sup)
+            if tag != "sup" or suffix not in {"st", "nd", "rd", "th"}:
+                raise BookError("Only plain English ordinal superscript suffixes are supported")
+            self._parts.append("^" + suffix + "^")
+            self._ordinal_sup = None
+            return
+        if tag == "sup" and self._standalone_html:
+            raise BookError("Unbalanced standalone HTML ordinal superscript")
         if tag == "a":
             if not self._inline_stack or self._inline_stack[-1][0] != "a":
                 raise BookError("Unbalanced HTML anchor")
@@ -173,12 +190,17 @@ class BlockHTMLParser(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         if not self._skip_depth:
+            if self._ordinal_sup is not None:
+                self._ordinal_sup.append(data)
+                return
             # Literal Markdown markers in source prose are not formatting.
             # Escape them without changing the handling of generated markers.
             self._parts.append("".join(chr(92) + c if c in self._literal_markers else c for c in data))
 
     def close(self) -> None:
         super().close()
+        if self._ordinal_sup is not None:
+            raise BookError("Unclosed standalone HTML ordinal superscript")
         self._flush()
 
     def _flush(self) -> None:
