@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,11 @@ def sample(operation="claim"):
     if operation == "accept-translation":
         base.update({"translation": "Русский текст\n",
                      "translation_sha256": hashlib.sha256("Русский текст\n".encode()).hexdigest(),
+                     "source_sha256": "a" * 64, "claim_sha256": "b" * 64})
+    if operation == "draft-save":
+        base.update({"source_block_start": 4, "source_block_sha256": "d" * 64,
+                     "translation": "Черновик",
+                     "translation_sha256": hashlib.sha256("Черновик".encode()).hexdigest(),
                      "source_sha256": "a" * 64, "claim_sha256": "b" * 64})
     if operation == "proposal-submit":
         base.update({"role": "translator", "target": "glossary",
@@ -404,7 +410,7 @@ class RequestTests(unittest.TestCase):
         import shutil
         import sys
 
-        public = Path(__file__).resolve().parents[1]
+        public = Path(os.environ.get("BT_CHATOPS_TEST_PIN", str(Path(__file__).resolve().parents[1])))
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             remote, work, engine = root / "remote.git", root / "books-repo", root / "engine"
@@ -480,10 +486,39 @@ class RequestTests(unittest.TestCase):
             progress = json.loads((book / "progress.json").read_text(encoding="utf-8"))
             chapter = progress["chapters"][0]
             claim_file = book / ".workflow/claims" / (chapter["unit_id"] + ".json")
-            source_hash = hashlib.sha256((book / chapter["source_path"]).read_bytes()).hexdigest()
+            source_bytes = (book / chapter["source_path"]).read_bytes()
+            source_hash = hashlib.sha256(source_bytes).hexdigest()
             claim_hash = hashlib.sha256(claim_file.read_bytes()).hexdigest()
+            paragraph = b"Some original English prose."
+            prose = "Независимый черновик."
+            draft_fields = dict(source_sha256=source_hash, claim_sha256=claim_hash,
+                                source_block_start=source_bytes.index(paragraph),
+                                source_block_sha256=hashlib.sha256(paragraph).hexdigest(),
+                                translation=prose,
+                                translation_sha256=hashlib.sha256(prose.encode()).hexdigest())
+            draft = issue("draft-save", "writer-1", **draft_fields)
+            self.assertEqual(draft["status"], "ok", draft["error"])
+            self.assertEqual(draft["result"]["draft_status"], "saved")
+            draft_rel = draft["result"]["draft_path"]
+            self.assertNotIn(prose, json.dumps(draft, ensure_ascii=False))
+            newest = run("-C", str(work), "diff-tree", "--no-commit-id", "--name-only",
+                         "-r", "HEAD").stdout.splitlines()
+            self.assertCountEqual(newest, [f"books/novel/{draft_rel}",
+                                           str(bridge.RESULTS / (draft["request_id"] + ".json"))])
+            remote_draft = json.loads(run("-C", str(work), "show",
+                f"origin/main:books/novel/{draft_rel}").stdout)
+            self.assertEqual(remote_draft["source_sha256"], source_hash)
+            self.assertEqual(remote_draft["translation"], prose)
+            self.assertEqual(issue("release", "writer-1")["status"], "ok")
+            self.assertEqual(issue("claim", "writer-3", role="translator")["status"], "ok")
+            claim_hash = hashlib.sha256(claim_file.read_bytes()).hexdigest()
+            again = issue("draft-save", "writer-3", **(draft_fields | {"claim_sha256": claim_hash}))
+            self.assertEqual(again["status"], "ok", again["error"])
+            self.assertEqual(again["result"]["draft_status"], "already-saved")
+            self.assertEqual(json.loads((book / "progress.json").read_text())[
+                "chapters"][0]["status"], "extracted")
 
-            bad = issue("accept-translation", "writer-1", translation="# Ошибка\n",
+            bad = issue("accept-translation", "writer-3", translation="# Ошибка\n",
                         translation_sha256=hashlib.sha256("# Ошибка\n".encode()).hexdigest(),
                         source_sha256=source_hash, claim_sha256="0" * 64)
             self.assertEqual(bad["status"], "failed")
@@ -491,14 +526,14 @@ class RequestTests(unittest.TestCase):
                 "chapters"][0]["status"], "extracted")
 
             translated = "# Первая глава\n\nНебольшой полный перевод.\n"
-            accepted = issue("accept-translation", "writer-1",
+            accepted = issue("accept-translation", "writer-3",
                              translation=translated,
                              translation_sha256=hashlib.sha256(translated.encode()).hexdigest(),
                              source_sha256=source_hash, claim_sha256=claim_hash)
             self.assertEqual(accepted["status"], "ok", accepted["error"])
             self.assertEqual(json.loads((book / "progress.json").read_text())[
                 "chapters"][0]["status"], "translated")
-            self.assertEqual(issue("release", "writer-1")["status"], "ok")
+            self.assertEqual(issue("release", "writer-3")["status"], "ok")
             self.assertEqual(issue("claim", "reviewer-1", role="reviewer")["status"], "ok")
             claim_hash = hashlib.sha256(claim_file.read_bytes()).hexdigest()
             recorded = issue("review-record", "reviewer-1", outcome="PASS",
