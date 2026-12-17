@@ -26,7 +26,7 @@ SESSION = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
 OPERATIONS = {"claim", "renew-claim", "release", "accept-translation",
               "review-record", "accept-review", "cleanup-claims",
               "defer-review", "pause-auto", "resume-auto",
-              "proposal-submit", "proposal-reconcile"}
+              "proposal-submit", "proposal-reconcile", "draft-save"}
 REQUESTS = Path(".chat-ops/requests")
 RESULTS = Path(".chat-ops/results")
 
@@ -89,13 +89,15 @@ def validate(raw: dict, file_id: str) -> dict:
         "proposal-submit": {"role", "target", "suggestion", "rationale",
                             "source_sha256", "translation_sha256", "claim_sha256"},
         "proposal-reconcile": {"proposal_id", "decision", "reason"},
+        "draft-save": {"source_block_start", "source_block_sha256", "translation",
+                       "translation_sha256", "source_sha256", "claim_sha256"},
         "accept-review": set(),
         "cleanup-claims": set(),
         "defer-review": {"reason"},
         "pause-auto": set(),
         "resume-auto": set(),
     }[op]
-    require(set(raw) == common | extras if op in {"accept-translation", "review-record", "proposal-submit"}
+    require(set(raw) == common | extras if op in {"accept-translation", "review-record", "proposal-submit", "draft-save"}
             else set(raw).issuperset(common) and set(raw).issubset(common | extras),
             "missing or unexpected request fields")
     if op == "proposal-submit":
@@ -132,6 +134,15 @@ def validate(raw: dict, file_id: str) -> dict:
                     all(isinstance(v, str) and SHA40.fullmatch(v) for v in pair.values()),
                     "shared_state must contain Git blob SHAs")
             require("base_commit" in raw, "shared snapshot requires base commit")
+    if op == "draft-save":
+        try:
+            encoded_draft = raw["translation"].encode("utf-8") if isinstance(raw["translation"], str) else b""
+        except UnicodeError:
+            raise RequestError("draft is not valid UTF-8") from None
+        require(0 < len(encoded_draft) <= 65536 and raw["translation"].strip(),
+                "invalid draft size")
+        require(sha256(encoded_draft) == raw["translation_sha256"],
+                "translation SHA-256 mismatch")
     if op == "accept-translation":
         require(isinstance(raw["translation"], str) and
                 0 < len(raw["translation"].encode("utf-8")) <= 300000 and
@@ -143,7 +154,13 @@ def validate(raw: dict, file_id: str) -> dict:
         require(type(raw["quality_report"]) is dict, "quality report is required")
         require(len(json.dumps(raw["quality_report"]).encode("utf-8")) <= 32768,
                 "quality report exceeds 32 KiB")
-    if op in {"accept-translation", "review-record", "proposal-submit"}:
+    if op == "draft-save":
+        require(type(raw["source_block_start"]) is int and raw["source_block_start"] >= 0,
+                "invalid source block offset")
+        digest = raw["source_block_sha256"]
+        require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
+                "invalid source block SHA-256")
+    if op in {"accept-translation", "review-record", "proposal-submit", "draft-save"}:
         for name in ("source_sha256", "claim_sha256"):
             require(isinstance(raw[name], str) and re.fullmatch(r"[0-9a-f]{64}", raw[name]),
                     "invalid " + name)
@@ -297,6 +314,64 @@ def chapter_and_claim(book: Path, request: dict, *, role: str) -> dict:
     return chapter
 
 
+_DRAFT_SEPARATOR = re.compile(rb"\r?\n(?:[ \t]*\r?\n)+")
+
+
+def draft_source_block(source: bytes, offset: int) -> bytes | None:
+    """Identify one entire blank-line-delimited block at a byte boundary."""
+    start = 0
+    for gap in _DRAFT_SEPARATOR.finditer(source):
+        if start == offset:
+            return source[start:gap.start()]
+        if start > offset:
+            return None
+        start = gap.end()
+    if start == offset:
+        return source[start:].removesuffix(b"\n").removesuffix(b"\r")
+    return None
+
+
+def save_draft(book: Path, request: dict) -> dict:
+    chapter = chapter_and_claim(book, request, role="translator")
+    unit_id = chapter["unit_id"]
+    require(re.fullmatch(r"chapter-[0-9]{6}", unit_id), "invalid draft unit")
+    source = book / chapter["source_path"]
+    extracted = book / "extracted"
+    require(not extracted.is_symlink() and not source.is_symlink() and
+            source.resolve().is_relative_to(extracted.resolve()), "unsafe draft source")
+    offset = request["source_block_start"]
+    block = draft_source_block(source.read_bytes(), offset)
+    require(block is not None and block.strip() and
+            sha256(block) == request["source_block_sha256"], "draft source block mismatch")
+
+    path = book
+    source_digest = request["source_sha256"]
+    for component in (".workflow", "drafts", unit_id, source_digest):
+        path /= component
+        require(not path.is_symlink() and (not path.exists() or path.is_dir()),
+                "unsafe draft directory")
+        path.mkdir(exist_ok=True)
+    path /= f"{offset}.json"
+    require(not path.is_symlink() and (not path.exists() or path.is_file()),
+            "unsafe draft target")
+
+    receipt = {"unit_id": unit_id, "source_sha256": source_digest,
+               "workflow_revision": request["workflow_revision"],
+               "source_block_start": offset, "source_block_sha256": request["source_block_sha256"],
+               "translation_sha256": request["translation_sha256"],
+               "draft_path": path.relative_to(book).as_posix()}
+    payload = {"schema_version": 1, **receipt, "translation": request["translation"]}
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        status = "saved"
+    except FileExistsError:
+        require(strict_json(path) == payload, "draft conflict")
+        status = "already-saved"
+    return {**receipt, "draft_status": status}
+
+
 def execute(root: Path, engine: Path, request: dict) -> dict:
     global _ACTIVE_PINNED_RUNTIME
     _ACTIVE_PINNED_RUNTIME = None  # never inherit a previous request's pin
@@ -353,6 +428,8 @@ def execute(root: Path, engine: Path, request: dict) -> dict:
         return proposal_cli(root, request)
     if op == "proposal-reconcile":
         return proposal_cli(root, request)
+    if op == "draft-save":
+        return save_draft(book, request)
     if op == "accept-translation":
         unit = chapter_and_claim(book, request, role="translator")
         path = book / unit["translation_path"]
