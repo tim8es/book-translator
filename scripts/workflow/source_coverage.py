@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
-from .markdown_integrity import STRIKE_PATTERN
+from .markdown_integrity import STRIKE_PATTERN, ORDINAL_SUP_PATTERN
 
 COVERAGE_PATH = "source-coverage.json"
 VALIDATOR = "epub-xhtml-text-v1"
@@ -197,7 +197,8 @@ def _prose_from_markdown(text: str, *, standalone: bool = False) -> str:
     """Strip generated markup while retaining escaped original punctuation."""
     if standalone:
         text = re.sub(STRIKE_PATTERN, lambda m: "\uf8f1" + m.group()[2:-2] + "\uf8f2", text)
-    markers = ("*", chr(96), "[", "]", chr(92)) + (("~",) if standalone else ())
+        text = re.sub(ORDINAL_SUP_PATTERN, lambda m: "\uf8f3" + m.group()[1:-1] + "\uf8f4", text)
+    markers = ("*", chr(96), "[", "]", chr(92)) + (("~", "^") if standalone else ())
     protected = {chr(92) + char: chr(0xE000 + index)
                  for index, char in enumerate(markers)}
     for escaped, sentinel in protected.items():
@@ -237,7 +238,8 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
             self.body_count = 0
             self.parts = []
             self.links = []
-            self.allowed = ALLOWED_BODY | {"nav", "s", "img"}
+            self.allowed = ALLOWED_BODY | {"nav", "s", "img", "sup"}
+            self.ordinal_sup = None
 
         def handle_starttag(self, tag, attrs):
             if tag == "body":
@@ -245,8 +247,15 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
                 self.in_body = True
             if not self.in_body:
                 return
+            if self.ordinal_sup is not None:
+                raise SourceCoverageError(f"{path}: nested ordinal superscript markup")
             if tag not in self.allowed:
                 raise SourceCoverageError(f"{path}: unsupported standalone HTML element <{tag}>")
+            if tag == "sup":
+                if attrs:
+                    raise SourceCoverageError(f"{path}: unsupported ordinal superscript attributes")
+                self.ordinal_sup = []
+                return
             attributes = dict(attrs)
             if tag == "img":
                 reference = standalone_image_reference(attributes)
@@ -270,6 +279,15 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
                 self.links.append(_canonical_href(attributes["href"], path))
 
         def handle_endtag(self, tag):
+            if self.in_body and self.ordinal_sup is not None:
+                suffix = "".join(self.ordinal_sup)
+                if tag != "sup" or suffix not in {"st", "nd", "rd", "th"}:
+                    raise SourceCoverageError(f"{path}: unsupported ordinal superscript")
+                self.parts.append("\uf8f3" + suffix + "\uf8f4")
+                self.ordinal_sup = None
+                return
+            if self.in_body and tag == "sup":
+                raise SourceCoverageError(f"{path}: unbalanced ordinal superscript")
             if self.in_body and tag == "s":
                 self.parts.append("\uf8f2")
             if self.in_body and tag in BLOCKS:
@@ -279,12 +297,15 @@ def audit_standalone_html(text: str, path: str, chapters: Sequence[Any]) -> None
 
         def handle_data(self, data):
             if self.in_body:
-                self.parts.append(data)
+                if self.ordinal_sup is not None:
+                    self.ordinal_sup.append(data)
+                else:
+                    self.parts.append(data)
 
     inventory = Inventory()
     inventory.feed(text)
     inventory.close()
-    if inventory.body_count != 1 or inventory.in_body:
+    if inventory.body_count != 1 or inventory.in_body or inventory.ordinal_sup is not None:
         raise SourceCoverageError(f"{path}: expected exactly one complete HTML body")
     expected = _tokens("".join(inventory.parts))
     actual = _from_markdown(chapters, standalone=True)
