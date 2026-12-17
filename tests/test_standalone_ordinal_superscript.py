@@ -46,6 +46,36 @@ class StandaloneOrdinalSuperscriptTests(unittest.TestCase):
             with self.subTest(markup=markup), self.assertRaises(book.BookError):
                 self.extract("<p>4" + markup + "</p>")
 
+    def test_underlines_and_ordered_list_roundtrip(self):
+        source, chapters = self.extract(
+            '<h1>Example</h1><p><em>Some <u>stress</u> here.</em> '
+            '<a href="https://example.org"> <u>link</u></a> Literal ++word++.</p>'
+            '<ol><li><em>First</em></li><li>Second</li></ol><p>Between.</p>'
+            '<ol><li>Restart</li><li>Next</li></ol>'
+        )
+        text = chapters[0].content
+        self.assertIn("*Some ++stress++ here.*", text)
+        self.assertIn(r"Literal \+\+word\+\+.", text)
+        self.assertIn("1. *First*\n2. Second", text)
+        self.assertIn("1. Restart\n2. Next", text)
+        output = render_markdown_xhtml("Example", text, language="en").decode("utf-8")
+        self.assertIn("<em>Some <u>stress</u> here.</em>", output)
+        self.assertIn("<u>link</u>", output)
+        self.assertIn("Literal ++word++.", output)
+        self.assertIn("<ol><li><em>First</em></li><li>Second</li></ol>", output)
+        self.assertEqual(output.count("<ol>"), 2)
+        for changed in (text.replace("++stress++", "stress"), text.replace("2. Second", "3. Second")):
+            with self.assertRaisesRegex(SourceCoverageError, "coverage mismatch"):
+                audit_standalone_html(source, "fixture.html", [book.Chapter("Example", changed)])
+
+    def test_reject_unsupported_underlines_and_lists(self):
+        for markup in ("<u class='note'>word</u>", "<u><em>word</em></u>",
+                       "<u> word </u>", "<u>word", "<ol start='3'><li>A</li></ol>",
+                       "<ol><li>A<ol><li>B</li></ol></li></ol>",
+                       "<ol>outside<li>A</li></ol>", "<ol><li></li></ol>"):
+            with self.subTest(markup=markup), self.assertRaises(book.BookError):
+                self.extract(markup)
+
     def test_epub_plain_extractor_stays_fail_closed(self):
         with self.assertRaisesRegex(book.BookError, "Unsupported semantic HTML"):
             book.split_html_document("<p>4<sup>th</sup></p>", "EPUB fixture")
