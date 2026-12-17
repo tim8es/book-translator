@@ -123,3 +123,12 @@ rather than retaining English suffixes. Arbitrary superscripts, nested markup,
 attributes on superscripts and superscripts inside code remain unsupported.
 The preserved original is unchanged. This support does not imply complete
 support for arbitrary HTML typography.
+
+The same standalone path supports bare, nonempty, single-line `<u>` spans
+as `++text++` (literal plus signs are escaped), and simple attribute-free
+`<ol>` lists containing direct nonempty inline-only `<li>` items. Ordered
+items retain their sequential numbering and list boundaries in Markdown and
+render as ordered EPUB lists. Underline boundaries and list item numbers
+are checked by the independent inventory. Nested/attributed lists and
+underlines with nested markup remain unsupported. The plain EPUB extraction
+subset is unchanged.
