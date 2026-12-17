@@ -13,6 +13,10 @@ import re
 STRIKE_PATTERN = r"(?<![\\~])~~(?=\S)(?:\\[^\n]|[^\\~\n]|~(?!~))+?(?<!\s)(?<!\\)~~(?!~)"
 
 
+# Standalone HTML ordinal suffix superscript, using Pandoc-style delimiters.
+ORDINAL_SUP_PATTERN = r"(?<![\\^])\^(?:st|nd|rd|th)\^(?!\^)"
+
+
 class TranslationMarkupError(ValueError):
     """Unrenderable markup in a translated chapter."""
 
