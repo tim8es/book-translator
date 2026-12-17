@@ -110,3 +110,16 @@ The `epub-preserved-xhtml-v1` validator is bound to source SHA-256 and to
 extracted paragraph hashes, and the corpus preflight enforces this specific
 mode. See [EPUB layout preservation](EPUB_LAYOUT_PRESERVATION.md) for supported
 semantics and exclusions. This mode does not translate text drawn in images.
+
+## Standalone HTML ordinal superscripts
+
+Standalone HTML/XHTML imports (not the plain EPUB extractor) preserve bare
+English ordinal suffixes `st`, `nd`, `rd`, `th` from `<sup>` as `^st^`,
+`^nd^`, `^rd^`, `^th^` in derived Markdown. Literal carets in standalone
+source text are escaped. The independent HTML inventory checks both the suffix
+and the superscript boundary; the Markdown EPUB renderer emits `<sup>` for
+these markers. Russian ordinal equivalents may use ordinary Russian orthography
+rather than retaining English suffixes. Arbitrary superscripts, nested markup,
+attributes on superscripts and superscripts inside code remain unsupported.
+The preserved original is unchanged. This support does not imply complete
+support for arbitrary HTML typography.
